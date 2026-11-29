@@ -4225,6 +4225,8 @@ const CM = (() => {
 
     // ---- Renderiza a lista de contatos ----
     function renderContactList() {
+        // Luz amarela piscando na aba Pendente enquanto houver conversa marcada (independe da busca e da aba aberta); sem nenhuma, fica normal.
+        tabPendentes?.classList.toggle('tab-pendente-alerta', [...contacts.values()].some(c => c.pendente));
         if (!contactList) return;
         // Remove todos os itens de contato (não o empty placeholder)
         const existing = contactList.querySelectorAll('.chat-contact-item');

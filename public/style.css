@@ -847,6 +847,35 @@ header h1 {
         color: #fff;
     }
 }
+/* Aba Pendente com conversa marcada: luz amarela piscando (sem nenhuma, a aba
+   fica normal). Vale também com a aba aberta (selecionada). */
+.chat-status-tab.tab-pendente-alerta,
+.chat-status-tab.tab-pendente-alerta.active {
+    animation: chatTabPendenteAlerta 1.6s ease-in-out infinite;
+}
+@keyframes chatTabPendenteAlerta {
+    0%, 100% {
+        background: rgba(250,204,21,0.10);
+        border-color: rgba(250,204,21,0.35);
+        color: #facc15;
+        box-shadow: none;
+    }
+    50% {
+        background: rgba(250,204,21,0.45);
+        border-color: #facc15;
+        color: #1a1a1a;
+        box-shadow: 0 0 10px rgba(250,204,21,0.7);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .chat-status-tab.tab-pendente-alerta,
+    .chat-status-tab.tab-pendente-alerta.active {
+        animation: none;
+        background: rgba(250,204,21,0.35);
+        border-color: #facc15;
+        color: #1a1a1a;
+    }
+}
 
 #chat-contact-list {
     flex: 1;
