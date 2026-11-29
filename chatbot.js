@@ -3407,7 +3407,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             return res.status(401).json({ error: 'Não autorizado.' });
         }
 
-        const { matricula, studentName, totalCalories, totalPoints, totalDurationMin, zoneData, message, period, vars } = req.body || {};
+        const { matricula, studentName, totalCalories, totalPoints, totalDurationMin, zoneData, message, period, vars, imageUrl } = req.body || {};
         if (!matricula) return res.status(400).json({ error: 'Campo "matricula" é obrigatório.' });
 
         // Mesmo padrão leading-zero-safe usado em /api/contatos/resolver-lista —
@@ -3489,6 +3489,15 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             fitcoins_100: { template: 'gympulse_fitcoins', varKey: 'fitcoins' },
         };
         const templateEngajamento = period && GYMPULSE_ENGAJAMENTO_TEMPLATES[period];
+        // Ranking do GymPulse (semanal/mensal, disparado pelo ranking-export-instagran): Template
+        // "gympulse_ranking" com IMAGEM no cabeçalho (a tela do ranking em que o aluno aparece, pra ele
+        // repostar) e 4 variáveis: nome, período ("da semana de 23 a 28/11"), colocação e pontos.
+        // Vai SEMPRE pelo Template primeiro (mesmo pra quem conversou nas últimas 24h), senão o aluno
+        // receberia só texto, sem a imagem.
+        const ehRanking = period === 'ranking';
+        const templateRanking = ehRanking
+            ? { template: 'gympulse_ranking', parametros: [primeiroNome, String(vars?.periodo ?? ''), String(vars?.colocacao ?? ''), String(vars?.pontos ?? '')], imagem: typeof imageUrl === 'string' && /^https:\/\//.test(imageUrl) ? imageUrl : null }
+            : null;
         // Resumo de treino ("dia"/"semana") também já tem Template aprovado —
         // resumo_treino_diario/resumo_treino_semanal, aprovados pela Meta em
         // 06/09 (estavam pendentes quando os de engajamento acima foram
@@ -3506,14 +3515,14 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
         // a alternativa a não entregar nada (aluno frio ou texto livre já
         // tendo falhado).
         const templateResumoTreino = { template: period === 'semana' ? 'resumo_treino_semanal' : 'resumo_treino_diario', parametros: [primeiroNome, String(totalCalories ?? '-'), String(totalPoints ?? '-'), String(totalDurationMin ?? '-')] };
-        const templateCandidato = templateEngajamento
+        const templateCandidato = templateRanking || (templateEngajamento
             ? { template: templateEngajamento.template, parametros: templateEngajamento.varKey ? [primeiroNome, String(vars?.[templateEngajamento.varKey] ?? '')] : [primeiroNome] }
-            : templateResumoTreino;
+            : templateResumoTreino);
 
         async function tentarTemplateGympulse() {
             if (!templateCandidato) return false;
             try {
-                const resultadoTemplate = await enviarTemplateWhatsappCloud(telefoneLimpo, templateCandidato.template, templateCandidato.parametros, configWhatsappCloud);
+                const resultadoTemplate = await enviarTemplateWhatsappCloud(telefoneLimpo, templateCandidato.template, templateCandidato.parametros, configWhatsappCloud, templateCandidato.imagem || null);
                 const textoEnviado = (await textoEnviadoPeloTemplate(templateCandidato.template, templateCandidato.parametros, configWhatsappCloud)) || mensagem;
                 await registrarMensagemEnviada(telefoneLimpo, textoEnviado, nomeExibir, resultadoTemplate?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud');
                 console.log(`✅ Gympulse: entregue via template "${templateCandidato.template}" pra ${telefoneLimpo}.`);
@@ -3530,7 +3539,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             // aceitar o texto livre na hora e recusar a entrega de verdade só
             // depois (ver contatoRespondeuNasUltimas24h), quando já não dá mais
             // pra reagir. Só pula se já tiver um Template aplicável pra tentar.
-            const alunoFrio = templateCandidato && !(await contatoRespondeuNasUltimas24h(telefoneLimpo));
+            const alunoFrio = templateCandidato && (ehRanking || !(await contatoRespondeuNasUltimas24h(telefoneLimpo)));
             if (alunoFrio) enviadoPelaCloudApi = await tentarTemplateGympulse();
 
             if (!enviadoPelaCloudApi) {
