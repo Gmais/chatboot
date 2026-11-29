@@ -12235,6 +12235,20 @@ const PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA = /\s*\[\[\s*ENCAMINHAR_CONSULTORA\s
 // sistema inicia o mesmo fluxo do "link de pagamento": confirma nome e matrícula e, no "sim", gera o Pix no GymFit.
 const MARCADOR_ENVIAR_PIX = '[[ENVIAR_PIX]]';
 const PADRAO_MARCADOR_ENVIAR_PIX = /\s*\[\[\s*ENVIAR_PIX\s*\]\]\s*/gi;
+// A IA promete que "uma consultora vai conferir" algo: a conversa entra na aba Pendente do Bate Papo (a equipe vê o que ficou para resolver) e o robô
+// CONTINUA atendendo. Antes a promessa ficava no vazio (caso real 28/11/2026: "a consultora vai conferir o nome da sua mãe no contrato", 4 vezes, sem
+// ninguém ser avisado). Diferente do [[ENCAMINHAR_CONSULTORA]], que tira o robô da conversa.
+const MARCADOR_MARCAR_PENDENTE = '[[MARCAR_PENDENTE]]';
+const PADRAO_MARCADOR_MARCAR_PENDENTE = /\s*\[\[\s*MARCAR_PENDENTE\s*\]\]\s*/gi;
+async function marcarConversaPendente(numLimpo) {
+    try {
+        const r = await db.run('INSERT OR IGNORE INTO conversas_pendentes (telefone) VALUES (?)', numLimpo);
+        io.emit('conversa_pendente', { telefone: numLimpo, pendente: true });
+        if (r.changes > 0) console.log(`📌 Conversa com ${numLimpo} marcada como Pendente — a IA prometeu que uma consultora vai conferir.`);
+    } catch (e) {
+        console.error(`Erro ao marcar a conversa ${numLimpo} como Pendente:`, e.message);
+    }
+}
 
 const IA_INSTRUCOES_FORMATO = `# FORMATO DAS RESPOSTAS
 Você está respondendo no WhatsApp. As mensagens com papel "assistant" no histórico foram enviadas pela academia — por você, por uma consultora ou por uma mensagem automática; leia todas antes de responder, a resposta precisa fazer sentido nesse contexto.
@@ -12245,6 +12259,7 @@ Você está respondendo no WhatsApp. As mensagens com papel "assistant" no hist�
 - CONTRATO PARA ASSINAR: se o aluno quer receber/assinar o contrato pelo WhatsApp (celular), termine a resposta com o marcador ${MARCADOR_ENVIAR_CONTRATO} — o sistema gera o link de assinatura no GymFit e envia na hora, logo depois da sua mensagem. Nunca diga que "a equipe vai enviar" o contrato e nunca escreva o link você mesmo; diga só que está enviando agora. Use o marcador apenas quando o aluno já deixou claro que quer assinar pelo WhatsApp. O aluno nunca vê o marcador.
 - LINK DA AGENDA DE AVALIAÇÃO FÍSICA: se o aluno quer agendar/reagendar a avaliação física ou aceitou receber o link (ex.: "sim, por favor" depois de você oferecer), termine a resposta com o marcador ${MARCADOR_ENVIAR_AGENDA} — o sistema cadastra o aluno na Agenda e envia na hora o link com o nome e a matrícula para entrar. Nunca escreva o link você mesmo e nunca diga que está enviando o link sem colocar o marcador. O aluno nunca vê o marcador.
 - PIX DA MENSALIDADE: se o aluno quer pagar uma parcela em aberto e pede a chave Pix, o Pix, o código ou o link de pagamento (ou aceitou quando você ofereceu), termine a resposta com o marcador ${MARCADOR_ENVIAR_PIX} — o sistema confirma o nome e a matrícula com o aluno e, quando ele responder "sim", gera o Pix Copia e Cola da parcela no GymFit. Diga só que vai gerar o Pix e que antes precisa confirmar os dados dele. Nunca escreva chave Pix, número de conta ou código você mesmo, nunca diga que "não tem a chave" e não mande o aluno pedir para uma consultora. Use o marcador só quando há parcela em aberto nos dados do aluno; sem parcela em aberto, diga que não há nada pendente.
+- CONSULTORA VAI CONFERIR: sempre que você disser que uma consultora (ou a equipe) vai conferir, verificar, resolver ou responder alguma coisa, termine a resposta com o marcador ${MARCADOR_MARCAR_PENDENTE} — o sistema coloca a conversa na lista de pendências da equipe (sem isso ninguém fica sabendo). Você continua atendendo o aluno normalmente depois. Não prometa consultora para o que você mesmo resolve com os dados e os marcadores acima (Pix, contrato, agenda, pagamento que já consta).
 
 # VALORES E PARCELAMENTO (vale acima de qualquer outra instrução sobre preço)
 - Parcelado: nunca diga nem dê a entender que tem acréscimo, juros ou que "fica mais caro", e não some as parcelas para comparar com o à vista. Informe só quanto fica cada parcela na quantidade de vezes que a pessoa escolher (ex.: "em 10x fica 10x de R$ 108,90"); se ela ainda não disse em quantas vezes, pergunte ou mostre as opções de vezes com o valor de cada parcela.
@@ -13138,8 +13153,9 @@ async function responderComIA({ msg, numLimpo, texto, telefoneReal, nomeContato,
             const pediuEnvioContrato = new RegExp(PADRAO_MARCADOR_ENVIAR_CONTRATO.source, 'i').test(respostaIARaw);
             const pediuEnvioAgenda = new RegExp(PADRAO_MARCADOR_ENVIAR_AGENDA.source, 'i').test(respostaIARaw);
             const pediuEnvioPix = new RegExp(PADRAO_MARCADOR_ENVIAR_PIX.source, 'i').test(respostaIARaw);
+            const pediuPendente = new RegExp(PADRAO_MARCADOR_MARCAR_PENDENTE.source, 'i').test(respostaIARaw);
             const pediuEncaminhar = new RegExp(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA.source, 'i').test(respostaIARaw);
-            const respostaSemMarcador = respostaIARaw.replace(PADRAO_MARCADOR_ENVIAR_CONTRATO, ' ').replace(PADRAO_MARCADOR_ENVIAR_AGENDA, ' ').replace(PADRAO_MARCADOR_ENVIAR_PIX, ' ')
+            const respostaSemMarcador = respostaIARaw.replace(PADRAO_MARCADOR_ENVIAR_CONTRATO, ' ').replace(PADRAO_MARCADOR_ENVIAR_AGENDA, ' ').replace(PADRAO_MARCADOR_ENVIAR_PIX, ' ').replace(PADRAO_MARCADOR_MARCAR_PENDENTE, ' ')
                 .replace(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA, ' ').trim();
             const respostaIA = nomeExibir
                 ? respostaSemMarcador.replace(/\[nome\]/gi, nomeExibir).replace(/\{nome\}/gi, nomeExibir)
@@ -13148,9 +13164,10 @@ async function responderComIA({ msg, numLimpo, texto, telefoneReal, nomeContato,
                 if (pediuEnvioContrato) await enviarLinkContratoPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
                 if (pediuEnvioAgenda) await enviarLinkAgendaPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
                 if (pediuEnvioPix) await enviarPixPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
+                if (pediuPendente) await marcarConversaPendente(numLimpo);
             };
 
-            if (!respostaIA && (pediuEnvioContrato || pediuEnvioAgenda || pediuEnvioPix || pediuEncaminhar)) {
+            if (!respostaIA && (pediuEnvioContrato || pediuEnvioAgenda || pediuEnvioPix || pediuPendente || pediuEncaminhar)) {
                 await enviarPedidosDaIA();
                 if (pediuEncaminhar) await encaminharParaHumanoSeEncerrou('', numLimpo, true);
                 io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
