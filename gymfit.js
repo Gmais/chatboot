@@ -100,24 +100,37 @@ async function buscarAlunoPorCodigo(codigo) {
     return buscarAlunoPorMatricula(codigo);
 }
 
-// Parcelas em aberto (não pagas) — mesmo formato da Pacto: valor em reais, dataVencimento "DD/MM/AAAA", dataVencimentoDt em epoch ms.
-async function obterParcelasEmAberto(codigoPessoa) {
+// Parcelas em aberto + pagamentos dos últimos 7 dias, numa chamada só. pagasRecentes é null quando o GymFit ainda não manda o campo (versão antiga).
+async function obterSituacaoFinanceira(codigoPessoa) {
     const numero = String(codigoPessoa ?? '').replace(/\D/g, '');
-    if (!numero) return [];
+    if (!numero) return { abertas: [], pagasRecentes: [] };
     try {
-        const { parcelas } = await gymfitGet(`/integrations/chatbot/alunos/${numero}/parcelas`);
-        return (parcelas || []).map(p => ({
-            id: p.id, // usado para gerar o Pix da parcela (gerarPixParcela)
-            descricao: p.descricao,
-            valor: p.valor_centavos / 100,
-            dataVencimento: dataBR(p.vencimento),
-            dataVencimentoDt: dataParaMs(p.vencimento),
-            vencida: !!p.vencida
-        }));
+        const { parcelas, pagas_recentes } = await gymfitGet(`/integrations/chatbot/alunos/${numero}/parcelas`);
+        return {
+            abertas: (parcelas || []).map(p => ({
+                id: p.id, // usado para gerar o Pix da parcela (gerarPixParcela)
+                descricao: p.descricao,
+                valor: p.valor_centavos / 100,
+                dataVencimento: dataBR(p.vencimento),
+                dataVencimentoDt: dataParaMs(p.vencimento),
+                vencida: !!p.vencida
+            })),
+            pagasRecentes: Array.isArray(pagas_recentes) ? pagas_recentes.map(p => ({
+                descricao: p.descricao,
+                valor: p.valor_pago_centavos / 100,
+                pagoEm: dataBR(p.pago_em),
+                forma: p.forma || null
+            })) : null
+        };
     } catch (e) {
-        if (e instanceof GymfitNaoEncontrado) return [];
+        if (e instanceof GymfitNaoEncontrado) return { abertas: [], pagasRecentes: [] };
         throw e;
     }
+}
+
+// Parcelas em aberto (não pagas) — mesmo formato da Pacto: valor em reais, dataVencimento "DD/MM/AAAA", dataVencimentoDt em epoch ms.
+async function obterParcelasEmAberto(codigoPessoa) {
+    return (await obterSituacaoFinanceira(codigoPessoa)).abertas;
 }
 
 // Contratos ativos (vigente + renovações já lançadas). situacao 'AT' em todos (o GymFit só devolve os ativos); vigenciaAteAjustada = último
@@ -308,7 +321,7 @@ module.exports = {
     atualizarCpfAluno, atualizarEmailAluno,
     obterAlunosContratoSemAssinar,
     obterLinkAssinaturaContrato,
-    buscarAlunoPorMatricula, buscarAlunoPorCodigo, obterParcelasEmAberto,
+    buscarAlunoPorMatricula, buscarAlunoPorCodigo, obterParcelasEmAberto, obterSituacaoFinanceira,
     obterContratosPorMatricula: obterContratosPorMatriculaComCache,
     obterDetalheContrato, obterOperacoesContrato,
     obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm,

@@ -93,7 +93,7 @@ const OpenAI = require('openai');
 const Anthropic = require('@anthropic-ai/sdk').default;
 const moment = require('moment-timezone');
 // Tudo que era da Pacto agora vem do GymFit: consultas (aluno, parcelas, contratos, operações), matrícula de aluno novo e Pix de parcela.
-const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
+const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
 const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda } = require('./agenda');
@@ -12345,19 +12345,25 @@ const IA_ALUNO_PRAZO_MS = 6000;
 const iaAlunoCache = new Map(); // matricula -> { em, texto }
 const comPrazo = (promessa, ms) => Promise.race([promessa, new Promise((_, rej) => setTimeout(() => rej(new Error('prazo da consulta estourou')), ms))]);
 
-async function montarContextoAlunoIA(numLimpo) {
+// Aluno falando de pagamento ("tá feito o Pix", "segue o comprovante"): a consulta tem que ser de AGORA — o Pix pago dá baixa sozinho no GymFit em
+// segundos, e o cache de 5 min ainda mostraria a parcela em aberto.
+const IA_FALA_DE_PAGAMENTO = /\b(pix|pag(o|ue|uei|amento|ar|ei|ou)|comprovante|transferi|transfer[eê]ncia|quitei|boleto|parcela)/i;
+
+async function montarContextoAlunoIA(numLimpo, textoCliente = '') {
     try {
         const matricula = await resolverMatriculaContato(numLimpo);
         if (!matricula) return null;
         const emCache = iaAlunoCache.get(matricula);
-        if (emCache && Date.now() - emCache.em < IA_ALUNO_CACHE_MS) return emCache.texto;
+        const falaDePagamento = IA_FALA_DE_PAGAMENTO.test(textoCliente || '');
+        if (emCache && !falaDePagamento && Date.now() - emCache.em < IA_ALUNO_CACHE_MS) return emCache.texto;
 
-        const [aluno, alertas, parcelas, agenda] = await Promise.all([
+        const [aluno, alertas, financeiro, agenda] = await Promise.all([
             comPrazo(buscarAlunoPorMatricula(matricula), IA_ALUNO_PRAZO_MS).catch(() => null),
             comPrazo(obterAlertasCrm(matricula), IA_ALUNO_PRAZO_MS).catch(() => null),
-            comPrazo(obterParcelasEmAberto(matricula), IA_ALUNO_PRAZO_MS).catch(() => null),
+            comPrazo(obterSituacaoFinanceira(matricula), IA_ALUNO_PRAZO_MS).catch(() => null),
             comPrazo(consultarAlunoNaAgenda(matricula), IA_ALUNO_PRAZO_MS).catch(() => null),
         ]);
+        const parcelas = financeiro?.abertas || null;
         if (!aluno && !alertas && !parcelas && !agenda) return null; // nada respondeu: não finge saber
 
         const linhas = ['# O QUE OS SISTEMAS JÁ SABEM DESTE ALUNO (consultado agora no GymFit e na Agenda — fonte oficial)'];
@@ -12366,10 +12372,20 @@ async function montarContextoAlunoIA(numLimpo) {
             ? `Pendências abertas da equipe (esteiras do CRM): ${alertas.map(a => `${a.esteira}${a.fase ? ` (${a.fase})` : ''}`).join('; ')}.`
             : 'Pendências abertas da equipe no CRM: nenhuma.');
         if (parcelas) {
+            const reais = (v) => `R$ ${v.toFixed(2).replace('.', ',')}`;
             const vencidas = parcelas.filter(p => p.vencida);
             linhas.push(vencidas.length
-                ? `Parcelas vencidas em aberto: ${vencidas.length}, total R$ ${vencidas.reduce((s, p) => s + p.valor, 0).toFixed(2).replace('.', ',')} (a mais antiga venceu em ${vencidas.sort((a, b) => a.dataVencimentoDt - b.dataVencimentoDt)[0].dataVencimento}).`
+                ? `Parcelas vencidas em aberto: ${vencidas.length}, total ${reais(vencidas.reduce((s, p) => s + p.valor, 0))} (a mais antiga venceu em ${vencidas.sort((a, b) => a.dataVencimentoDt - b.dataVencimentoDt)[0].dataVencimento}).`
                 : 'Parcelas vencidas em aberto: nenhuma.');
+            const aVencer = parcelas.filter(p => !p.vencida).sort((a, b) => a.dataVencimentoDt - b.dataVencimentoDt);
+            linhas.push(aVencer.length
+                ? `Parcelas a vencer (ainda não pagas): ${aVencer.slice(0, 3).map(p => `${reais(p.valor)} vence ${p.dataVencimento}`).join('; ')}${aVencer.length > 3 ? ` (+${aVencer.length - 3})` : ''}.`
+                : 'Parcelas a vencer: nenhuma.');
+            const pagas = financeiro.pagasRecentes;
+            if (pagas) linhas.push(pagas.length
+                ? `Pagamentos que JÁ CONSTAM no GymFit (últimos 7 dias): ${pagas.map(p => `${reais(p.valor)} pago em ${p.pagoEm}${p.forma ? ` via ${p.forma}` : ''}`).join('; ')}.`
+                : 'Pagamentos nos últimos 7 dias: nenhum.');
+            linhas.push('PAGAMENTO / COMPROVANTE: o Pix pago dá baixa sozinho no GymFit em instantes. Se o aluno diz que pagou ou mandou comprovante e o pagamento já consta acima, CONFIRME que recebemos (valor e data) — não diga que "não consegue confirmar". Se ainda não consta e a parcela continua em aberto, diga que ainda não apareceu como pago, que costuma cair em instantes, e que uma consultora confere o comprovante se não baixar.');
         }
         if (agenda) {
             const dataBRFmt = (ymd) => ymd.split('-').reverse().join('/');
@@ -12891,117 +12907,7 @@ async function processarComoRobo(msg, numLimpo, texto, telefoneReal, nomeContato
     }
 
     if (!regraAtiva) {
-        const confRows = await db.all('SELECT * FROM configuracoes');
-        const config = {};
-        confRows.forEach(r => config[r.chave] = r.valor);
-
-        const provider = config.ia_provider || 'openai';
-        const iaAtiva = config.openai_status === 'true';
-        const apiKey = provider === 'anthropic' ? await obterChaveAnthropic(config)
-            : provider === 'groq' ? config.groq_api_key : config.openai_api_key;
-        const modelo = provider === 'anthropic' ? (config.anthropic_modelo || 'claude-opus-5-5')
-            : provider === 'groq' ? (config.groq_modelo || 'llama-3.3-70b-versatile')
-            : (config.openai_modelo || 'gpt-3.5-turbo');
-
-        if (iaAtiva && apiKey) {
-            // Parte fixa (vai pro cache no Claude): treinamento + campanha +
-            // regras de formato. Parte que muda por conversa fica separada.
-            let systemFixo = config.openai_treinamento || '';
-            if (config.ia_campanha_mes) systemFixo += `\n\n# CAMPANHA DO MÊS (promoção vigente)\n${config.ia_campanha_mes}`;
-            systemFixo = `${systemFixo}\n\n${IA_INSTRUCOES_FORMATO}`.trim();
-
-            const nomeParaIA = nomeContato && nomeContato !== numLimpo ? nomeContato.split(' ')[0] : null;
-            const agora = moment.tz('America/Sao_Paulo');
-            const diaSemana = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'][agora.day()];
-            const partesDinamicas = [`Agora: ${diaSemana}, ${agora.format('DD/MM/YYYY HH:mm')} (horário de Brasília).`];
-            if (nomeParaIA) partesDinamicas.push(`Você está conversando com ${nomeParaIA}. Use esse nome diretamente — nunca use [nome] ou {nome} como placeholder.`);
-
-            const textoOriginal = (msg.body || texto).trim();
-            const exemplosConsultoras = await buscarExemplosRelevantes(textoOriginal);
-            if (exemplosConsultoras.length > 0) {
-                partesDinamicas.push('Exemplos reais de como nossas consultoras já responderam perguntas parecidas — use só como referência de tom e estilo, nunca copie nomes, números ou dados de outro aluno:\n\n' +
-                    exemplosConsultoras.map(e => `Cliente: ${e.pergunta_cliente}\nConsultora: ${e.resposta_consultora}`).join('\n\n'));
-            }
-            const contextoContrato = await montarContextoContratoIA(numLimpo, textoOriginal);
-            if (contextoContrato) partesDinamicas.push(contextoContrato);
-            const contextoAluno = await montarContextoAlunoIA(numLimpo);
-            if (contextoAluno) partesDinamicas.push(contextoAluno);
-            const contextoReativacao = await montarContextoReativacaoIA(numLimpo);
-            if (contextoReativacao) partesDinamicas.push(contextoReativacao);
-            const contextoRenovacao = await montarContextoRenovacaoIA(numLimpo);
-            if (contextoRenovacao) partesDinamicas.push(contextoRenovacao);
-            partesDinamicas.push(await montarContextoBlackIA());
-            const systemDinamico = partesDinamicas.join('\n\n');
-            const mensagens = await montarHistoricoConversaIA(numLimpo, textoOriginal);
-
-            try {
-                const { texto: respostaIARaw, uso } = provider === 'anthropic'
-                    ? await chamarClaude({ apiKey, modelo, systemFixo, systemDinamico, mensagens })
-                    : await chamarOpenAICompativel({ provider, apiKey, modelo, systemFixo, systemDinamico, mensagens });
-
-                // Loga tokens/custo da chamada — nunca pode atrapalhar o envio.
-                try {
-                    const promptTokens = provider === 'anthropic'
-                        ? (uso?.input_tokens || 0) + (uso?.cache_read_input_tokens || 0) + (uso?.cache_creation_input_tokens || 0)
-                        : (uso?.prompt_tokens || 0);
-                    const completionTokens = provider === 'anthropic' ? (uso?.output_tokens || 0) : (uso?.completion_tokens || 0);
-                    await db.run(
-                        'INSERT INTO ia_uso_log (telefone, provedor, modelo, prompt_tokens, completion_tokens, total_tokens) VALUES (?, ?, ?, ?, ?, ?)',
-                        [numLimpo, provider, modelo, promptTokens, completionTokens, promptTokens + completionTokens]
-                    );
-                } catch (e) {
-                    console.error('Erro ao registrar uso de IA:', e.message);
-                }
-
-                if (!respostaIARaw) {
-                    io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
-                    return;
-                }
-
-                // Substitui placeholders de nome antes de enviar — caso o treinamento
-                // ou o modelo ainda use [nome] ou {nome}, o aluno vê o nome de verdade.
-                const nomeExibir = nomeParaIA || '';
-                const pediuEnvioContrato = new RegExp(PADRAO_MARCADOR_ENVIAR_CONTRATO.source, 'i').test(respostaIARaw);
-                const pediuEnvioAgenda = new RegExp(PADRAO_MARCADOR_ENVIAR_AGENDA.source, 'i').test(respostaIARaw);
-                const pediuEncaminhar = new RegExp(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA.source, 'i').test(respostaIARaw);
-                const respostaSemMarcador = respostaIARaw.replace(PADRAO_MARCADOR_ENVIAR_CONTRATO, ' ').replace(PADRAO_MARCADOR_ENVIAR_AGENDA, ' ')
-                    .replace(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA, ' ').trim();
-                const respostaIA = nomeExibir
-                    ? respostaSemMarcador.replace(/\[nome\]/gi, nomeExibir).replace(/\{nome\}/gi, nomeExibir)
-                    : respostaSemMarcador;
-                const enviarPedidosDaIA = async () => {
-                    if (pediuEnvioContrato) await enviarLinkContratoPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
-                    if (pediuEnvioAgenda) await enviarLinkAgendaPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
-                };
-
-                if (!respostaIA && (pediuEnvioContrato || pediuEnvioAgenda || pediuEncaminhar)) {
-                    await enviarPedidosDaIA();
-                    if (pediuEncaminhar) await encaminharParaHumanoSeEncerrou('', numLimpo, true);
-                    io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
-                    return;
-                }
-
-                // Sanity-check: resposta com cara de vazamento de meta-instrução
-                // em vez de resposta de verdade pro cliente — descarta.
-                if (respostaIAParecevazamento(respostaIA)) {
-                    console.error(`🧨 IA (${provider}/${modelo}) gerou resposta com cara de vazamento de prompt pra ${numLimpo} — descartada, nada enviado. Trecho: "${respostaIA.slice(0, 120)}..."`);
-                    io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
-                    return;
-                }
-
-                console.log(`🤖 IA (${provider}/${modelo}) respondendo para ${numLimpo}`);
-                const sentIA = await enviarRespostaCanal(canal, msg, telefoneReal, respostaIA);
-                io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
-                if (sentIA) {
-                    await registrarMensagemEnviada(telefoneReal, respostaIA, nomeContato, idSerializado(sentIA), false, 'text', null, canal);
-                    await encaminharParaHumanoSeEncerrou(respostaIA, numLimpo, pediuEncaminhar);
-                    await enviarPedidosDaIA();
-                }
-            } catch (e) {
-                io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
-                console.error(`❌ Erro na API da IA (${provider}/${modelo}):`, e.message);
-            }
-        }
+        agendarRespostaIA({ msg, numLimpo, texto, telefoneReal, nomeContato, canal });
         return;
     }
 
@@ -13055,6 +12961,186 @@ async function processarComoRobo(msg, numLimpo, texto, telefoneReal, nomeContato
                 await registrarMensagemEnviada(telefoneReal, '[mídia enviada]', nomeContato, idSerializado(sentMedia), false, tipoMedia, regraAtiva.media_path, canal);
             }
         }
+    }
+}
+
+// ---- IA espera o aluno terminar de escrever ----
+// O aluno costuma mandar várias mensagens seguidas ("Bom dia" / "Tá feito o Pix" / "Semana que vem posso iniciar?"). Antes, cada uma chamava a IA na
+// hora; como a IA lê o histórico inteiro, saíam 2-3 respostas quase iguais (caso real em 29/11/2026: 3 mensagens em 14s → 3 respostas). Agora:
+//  - a IA só é chamada IA_ESPERA_MS depois da ÚLTIMA mensagem (cada mensagem nova reinicia a espera);
+//  - se chega mensagem nova enquanto a IA ainda está escrevendo (leva ~40s), a resposta em andamento é descartada — a próxima rodada responde tudo;
+//  - se alguém (consultora, celular em Coexistência, outro fluxo do robô) respondeu depois da última mensagem do aluno, a IA não responde por cima.
+const IA_ESPERA_MS = 8000;
+const iaRodadas = new Map(); // telefone -> { geracao, timer, textos: [] }
+let iaGeracao = 0; // contador global: uma rodada antiga nunca é confundida com uma nova, mesmo depois que a entrada do telefone é apagada
+
+function agendarRespostaIA(args) {
+    const { numLimpo, msg, texto } = args;
+    let r = iaRodadas.get(numLimpo);
+    if (!r) { r = { geracao: 0, timer: null, textos: [] }; iaRodadas.set(numLimpo, r); }
+    if (r.timer) clearTimeout(r.timer);
+    r.geracao = ++iaGeracao;
+    const textoMsg = ((msg && msg.body) || texto || '').trim();
+    if (textoMsg && !r.textos.includes(textoMsg)) r.textos.push(textoMsg);
+    const rodada = { geracao: r.geracao, desde: new Date().toISOString() };
+    r.timer = setTimeout(() => {
+        r.timer = null;
+        responderComIA({ ...args, rodada }).catch(e => {
+            io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+            console.error(`❌ Erro ao responder com a IA (${numLimpo}):`, e.message);
+        });
+    }, IA_ESPERA_MS);
+}
+
+// Por que esta rodada não deve mais responder (null = pode responder).
+async function motivoDescartarRodadaIA(numLimpo, rodada) {
+    if (iaRodadas.get(numLimpo)?.geracao !== rodada.geracao) return 'chegou mensagem nova do aluno (a próxima rodada responde tudo junto)';
+    const motivo = await motivoCancelarRespostaAutomatica(numLimpo);
+    if (motivo) return `a conversa ${motivo}`;
+    const respondida = await db.get(`SELECT 1 FROM conversas WHERE telefone = ? AND direcao = 'out' AND ts >= ? LIMIT 1`, [numLimpo, rodada.desde]);
+    if (respondida) return 'alguém já respondeu depois da última mensagem do aluno';
+    return null;
+}
+
+function encerrarRodadaIA(numLimpo, rodada) {
+    if (iaRodadas.get(numLimpo)?.geracao === rodada.geracao) iaRodadas.delete(numLimpo);
+}
+
+async function responderComIA({ msg, numLimpo, texto, telefoneReal, nomeContato, canal, rodada }) {
+    const antes = await motivoDescartarRodadaIA(numLimpo, rodada);
+    if (antes) {
+        console.log(`🤫 IA não chamada para ${numLimpo}: ${antes}.`);
+        if (iaRodadas.get(numLimpo)?.geracao === rodada.geracao) io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+        encerrarRodadaIA(numLimpo, rodada);
+        return;
+    }
+    const textosDaRodada = (iaRodadas.get(numLimpo)?.textos || []).join('\n');
+    const confRows = await db.all('SELECT * FROM configuracoes');
+    const config = {};
+    confRows.forEach(r => config[r.chave] = r.valor);
+
+    const provider = config.ia_provider || 'openai';
+    const iaAtiva = config.openai_status === 'true';
+    const apiKey = provider === 'anthropic' ? await obterChaveAnthropic(config)
+        : provider === 'groq' ? config.groq_api_key : config.openai_api_key;
+    const modelo = provider === 'anthropic' ? (config.anthropic_modelo || 'claude-opus-5-5')
+        : provider === 'groq' ? (config.groq_modelo || 'llama-3.3-70b-versatile')
+        : (config.openai_modelo || 'gpt-3.5-turbo');
+
+    if (iaAtiva && apiKey) {
+        // Parte fixa (vai pro cache no Claude): treinamento + campanha +
+        // regras de formato. Parte que muda por conversa fica separada.
+        let systemFixo = config.openai_treinamento || '';
+        if (config.ia_campanha_mes) systemFixo += `\n\n# CAMPANHA DO MÊS (promoção vigente)\n${config.ia_campanha_mes}`;
+        systemFixo = `${systemFixo}\n\n${IA_INSTRUCOES_FORMATO}`.trim();
+
+        const nomeParaIA = nomeContato && nomeContato !== numLimpo ? nomeContato.split(' ')[0] : null;
+        const agora = moment.tz('America/Sao_Paulo');
+        const diaSemana = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'][agora.day()];
+        const partesDinamicas = [`Agora: ${diaSemana}, ${agora.format('DD/MM/YYYY HH:mm')} (horário de Brasília).`];
+        if (nomeParaIA) partesDinamicas.push(`Você está conversando com ${nomeParaIA}. Use esse nome diretamente — nunca use [nome] ou {nome} como placeholder.`);
+
+        // Todas as mensagens do aluno desde a última resposta (ele costuma quebrar o assunto em várias).
+        const textoOriginal = textosDaRodada || (msg.body || texto).trim();
+        const exemplosConsultoras = await buscarExemplosRelevantes(textoOriginal);
+        if (exemplosConsultoras.length > 0) {
+            partesDinamicas.push('Exemplos reais de como nossas consultoras já responderam perguntas parecidas — use só como referência de tom e estilo, nunca copie nomes, números ou dados de outro aluno:\n\n' +
+                exemplosConsultoras.map(e => `Cliente: ${e.pergunta_cliente}\nConsultora: ${e.resposta_consultora}`).join('\n\n'));
+        }
+        const contextoContrato = await montarContextoContratoIA(numLimpo, textoOriginal);
+        if (contextoContrato) partesDinamicas.push(contextoContrato);
+        const contextoAluno = await montarContextoAlunoIA(numLimpo, textoOriginal);
+        if (contextoAluno) partesDinamicas.push(contextoAluno);
+        const contextoReativacao = await montarContextoReativacaoIA(numLimpo);
+        if (contextoReativacao) partesDinamicas.push(contextoReativacao);
+        const contextoRenovacao = await montarContextoRenovacaoIA(numLimpo);
+        if (contextoRenovacao) partesDinamicas.push(contextoRenovacao);
+        partesDinamicas.push(await montarContextoBlackIA());
+        const systemDinamico = partesDinamicas.join('\n\n');
+        const mensagens = await montarHistoricoConversaIA(numLimpo, textoOriginal);
+
+        try {
+            const { texto: respostaIARaw, uso } = provider === 'anthropic'
+                ? await chamarClaude({ apiKey, modelo, systemFixo, systemDinamico, mensagens })
+                : await chamarOpenAICompativel({ provider, apiKey, modelo, systemFixo, systemDinamico, mensagens });
+
+            // Loga tokens/custo da chamada — nunca pode atrapalhar o envio.
+            try {
+                const promptTokens = provider === 'anthropic'
+                    ? (uso?.input_tokens || 0) + (uso?.cache_read_input_tokens || 0) + (uso?.cache_creation_input_tokens || 0)
+                    : (uso?.prompt_tokens || 0);
+                const completionTokens = provider === 'anthropic' ? (uso?.output_tokens || 0) : (uso?.completion_tokens || 0);
+                await db.run(
+                    'INSERT INTO ia_uso_log (telefone, provedor, modelo, prompt_tokens, completion_tokens, total_tokens) VALUES (?, ?, ?, ?, ?, ?)',
+                    [numLimpo, provider, modelo, promptTokens, completionTokens, promptTokens + completionTokens]
+                );
+            } catch (e) {
+                console.error('Erro ao registrar uso de IA:', e.message);
+            }
+
+            if (!respostaIARaw) {
+                io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+                encerrarRodadaIA(numLimpo, rodada);
+                return;
+            }
+
+            // A IA leva dezenas de segundos: confere de novo se a resposta ainda vale (aluno mandou mais coisa, ou alguém respondeu nesse meio tempo).
+            const depois = await motivoDescartarRodadaIA(numLimpo, rodada);
+            if (depois) {
+                console.log(`🤫 Resposta da IA descartada para ${numLimpo}: ${depois}.`);
+                if (iaRodadas.get(numLimpo)?.geracao === rodada.geracao) io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+                encerrarRodadaIA(numLimpo, rodada);
+                return;
+            }
+            encerrarRodadaIA(numLimpo, rodada);
+
+            // Substitui placeholders de nome antes de enviar — caso o treinamento
+            // ou o modelo ainda use [nome] ou {nome}, o aluno vê o nome de verdade.
+            const nomeExibir = nomeParaIA || '';
+            const pediuEnvioContrato = new RegExp(PADRAO_MARCADOR_ENVIAR_CONTRATO.source, 'i').test(respostaIARaw);
+            const pediuEnvioAgenda = new RegExp(PADRAO_MARCADOR_ENVIAR_AGENDA.source, 'i').test(respostaIARaw);
+            const pediuEncaminhar = new RegExp(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA.source, 'i').test(respostaIARaw);
+            const respostaSemMarcador = respostaIARaw.replace(PADRAO_MARCADOR_ENVIAR_CONTRATO, ' ').replace(PADRAO_MARCADOR_ENVIAR_AGENDA, ' ')
+                .replace(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA, ' ').trim();
+            const respostaIA = nomeExibir
+                ? respostaSemMarcador.replace(/\[nome\]/gi, nomeExibir).replace(/\{nome\}/gi, nomeExibir)
+                : respostaSemMarcador;
+            const enviarPedidosDaIA = async () => {
+                if (pediuEnvioContrato) await enviarLinkContratoPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
+                if (pediuEnvioAgenda) await enviarLinkAgendaPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
+            };
+
+            if (!respostaIA && (pediuEnvioContrato || pediuEnvioAgenda || pediuEncaminhar)) {
+                await enviarPedidosDaIA();
+                if (pediuEncaminhar) await encaminharParaHumanoSeEncerrou('', numLimpo, true);
+                io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+                return;
+            }
+
+            // Sanity-check: resposta com cara de vazamento de meta-instrução
+            // em vez de resposta de verdade pro cliente — descarta.
+            if (respostaIAParecevazamento(respostaIA)) {
+                console.error(`🧨 IA (${provider}/${modelo}) gerou resposta com cara de vazamento de prompt pra ${numLimpo} — descartada, nada enviado. Trecho: "${respostaIA.slice(0, 120)}..."`);
+                io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+                return;
+            }
+
+            console.log(`🤖 IA (${provider}/${modelo}) respondendo para ${numLimpo}`);
+            const sentIA = await enviarRespostaCanal(canal, msg, telefoneReal, respostaIA);
+            io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+            if (sentIA) {
+                await registrarMensagemEnviada(telefoneReal, respostaIA, nomeContato, idSerializado(sentIA), false, 'text', null, canal);
+                await encaminharParaHumanoSeEncerrou(respostaIA, numLimpo, pediuEncaminhar);
+                await enviarPedidosDaIA();
+            }
+        } catch (e) {
+            io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+            encerrarRodadaIA(numLimpo, rodada);
+            console.error(`❌ Erro na API da IA (${provider}/${modelo}):`, e.message);
+        }
+    } else {
+        io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
+        encerrarRodadaIA(numLimpo, rodada);
     }
 }
 
