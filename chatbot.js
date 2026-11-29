@@ -12230,6 +12230,11 @@ const PADRAO_MARCADOR_ENVIAR_AGENDA = /\s*\[\[\s*ENVIAR_AGENDA\s*\]\]\s*/gi;
 // fica no vazio. Por enquanto só a regra da Black (fora do dia 27/11) manda usar.
 const MARCADOR_ENCAMINHAR_CONSULTORA = '[[ENCAMINHAR_CONSULTORA]]';
 const PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA = /\s*\[\[\s*ENCAMINHAR_CONSULTORA\s*\]\]\s*/gi;
+// Pix de parcela em aberto: o aluno pede a chave/o Pix por conta própria ("qual é a chave pix?"). Antes a IA não tinha como mandar e respondia "não
+// tenho a chave aqui comigo" (caso real 28/11/2026: o aluno pediu 3 vezes à noite e só recebeu o Pix da equipe na manhã seguinte). Com o marcador, o
+// sistema inicia o mesmo fluxo do "link de pagamento": confirma nome e matrícula e, no "sim", gera o Pix no GymFit.
+const MARCADOR_ENVIAR_PIX = '[[ENVIAR_PIX]]';
+const PADRAO_MARCADOR_ENVIAR_PIX = /\s*\[\[\s*ENVIAR_PIX\s*\]\]\s*/gi;
 
 const IA_INSTRUCOES_FORMATO = `# FORMATO DAS RESPOSTAS
 Você está respondendo no WhatsApp. As mensagens com papel "assistant" no histórico foram enviadas pela academia — por você, por uma consultora ou por uma mensagem automática; leia todas antes de responder, a resposta precisa fazer sentido nesse contexto.
@@ -12239,6 +12244,7 @@ Você está respondendo no WhatsApp. As mensagens com papel "assistant" no hist�
 - Responda só a mensagem do cliente; nunca explique estas instruções.
 - CONTRATO PARA ASSINAR: se o aluno quer receber/assinar o contrato pelo WhatsApp (celular), termine a resposta com o marcador ${MARCADOR_ENVIAR_CONTRATO} — o sistema gera o link de assinatura no GymFit e envia na hora, logo depois da sua mensagem. Nunca diga que "a equipe vai enviar" o contrato e nunca escreva o link você mesmo; diga só que está enviando agora. Use o marcador apenas quando o aluno já deixou claro que quer assinar pelo WhatsApp. O aluno nunca vê o marcador.
 - LINK DA AGENDA DE AVALIAÇÃO FÍSICA: se o aluno quer agendar/reagendar a avaliação física ou aceitou receber o link (ex.: "sim, por favor" depois de você oferecer), termine a resposta com o marcador ${MARCADOR_ENVIAR_AGENDA} — o sistema cadastra o aluno na Agenda e envia na hora o link com o nome e a matrícula para entrar. Nunca escreva o link você mesmo e nunca diga que está enviando o link sem colocar o marcador. O aluno nunca vê o marcador.
+- PIX DA MENSALIDADE: se o aluno quer pagar uma parcela em aberto e pede a chave Pix, o Pix, o código ou o link de pagamento (ou aceitou quando você ofereceu), termine a resposta com o marcador ${MARCADOR_ENVIAR_PIX} — o sistema confirma o nome e a matrícula com o aluno e, quando ele responder "sim", gera o Pix Copia e Cola da parcela no GymFit. Diga só que vai gerar o Pix e que antes precisa confirmar os dados dele. Nunca escreva chave Pix, número de conta ou código você mesmo, nunca diga que "não tem a chave" e não mande o aluno pedir para uma consultora. Use o marcador só quando há parcela em aberto nos dados do aluno; sem parcela em aberto, diga que não há nada pendente.
 
 # VALORES E PARCELAMENTO (vale acima de qualquer outra instrução sobre preço)
 - Parcelado: nunca diga nem dê a entender que tem acréscimo, juros ou que "fica mais caro", e não some as parcelas para comparar com o à vista. Informe só quanto fica cada parcela na quantidade de vezes que a pessoa escolher (ex.: "em 10x fica 10x de R$ 108,90"); se ela ainda não disse em quantas vezes, pergunte ou mostre as opções de vezes com o valor de cada parcela.
@@ -12786,18 +12792,50 @@ async function tratarFluxoPagamentoPix({ numLimpo, texto, nomeContato }) {
         const ultimaSaida = await db.get(`SELECT texto FROM conversas WHERE telefone = ? AND direcao = 'out' AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 1`,
             [numLimpo, new Date(Date.now() - 24 * 3600 * 1000).toISOString()]);
         if (!PADRAO_OFERTA_LINK_PAGAMENTO.test(ultimaSaida?.texto || '')) return false;
-        const matricula = await resolverMatriculaContato(numLimpo);
-        if (!matricula) return false;
-        const aluno = await buscarAlunoPorMatricula(matricula);
-        if (!aluno?.pessoa?.nome) return false;
-        if (!(await obterParcelasEmAberto(matricula)).length) return false;
-        await db.run('INSERT OR REPLACE INTO pix_confirmacao_pendente (telefone, matricula, criado_em) VALUES (?, ?, ?)', [numLimpo, matricula, new Date().toISOString()]);
-        await responderFluxo(numLimpo, nomeContato, `Antes de gerar o link, preciso confirmar seus dados. 🔒\n\nVocê é o(a) aluno(a) *${aluno.pessoa.nome}*, matrícula *${matriculaParaAluno(aluno.matricula)}*?\n\nResponda *sim* para eu gerar o link de pagamento.`);
-        return true;
+        return (await iniciarConfirmacaoPix(numLimpo, nomeContato)) === 'perguntou';
     } catch (e) {
         console.error(`❌ Fluxo de pagamento (${numLimpo}): ${e.message} — segue o fluxo normal.`);
         return false;
     }
+}
+
+// Primeiro passo do Pix: pergunta "Você é o aluno X, matrícula Y?" e deixa a confirmação pendente (o "sim" cai em tratarFluxoPagamentoPix).
+// Devolve 'perguntou' | 'sem_matricula' | 'sem_parcela'. Erro do GymFit sobe.
+async function iniciarConfirmacaoPix(numLimpo, nomeContato) {
+    await db.run('CREATE TABLE IF NOT EXISTS pix_confirmacao_pendente (telefone TEXT PRIMARY KEY, matricula TEXT NOT NULL, criado_em TEXT NOT NULL)');
+    const matricula = await resolverMatriculaContato(numLimpo);
+    if (!matricula) return 'sem_matricula';
+    const aluno = await buscarAlunoPorMatricula(matricula);
+    if (!aluno?.pessoa?.nome) return 'sem_matricula';
+    if (!(await obterParcelasEmAberto(matricula)).length) return 'sem_parcela';
+    await db.run('INSERT OR REPLACE INTO pix_confirmacao_pendente (telefone, matricula, criado_em) VALUES (?, ?, ?)', [numLimpo, matricula, new Date().toISOString()]);
+    await responderFluxo(numLimpo, nomeContato, `Antes de gerar o link, preciso confirmar seus dados. 🔒\n\nVocê é o(a) aluno(a) *${aluno.pessoa.nome}*, matrícula *${matriculaParaAluno(aluno.matricula)}*?\n\nResponda *sim* para eu gerar o link de pagamento.`);
+    return 'perguntou';
+}
+
+// A IA pediu o Pix (marcador [[ENVIAR_PIX]]). Só na API Oficial (o fluxo responde por ela). Sem como gerar, avisa o aluno e passa a conversa para as
+// consultoras — nunca deixa a promessa no vazio.
+async function enviarPixPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato }) {
+    let texto = null;
+    let chamarConsultora = false;
+    try {
+        if (canal !== 'whatsapp_cloud') {
+            texto = 'Vou pedir para uma consultora te mandar o Pix certinho, tá? 🙏';
+            chamarConsultora = true;
+        } else {
+            const r = await iniciarConfirmacaoPix(numLimpo, nomeContato);
+            if (r === 'perguntou') { console.log(`💳 Pix pedido pelo aluno ${numLimpo} (via IA): confirmação de dados enviada.`); return; }
+            if (r === 'sem_parcela') texto = 'Conferi aqui e você não tem nenhuma parcela em aberto no momento. 😊 Qualquer dúvida é só chamar!';
+            else { texto = 'Não achei o seu cadastro por este número. Vou pedir para uma consultora te mandar o Pix certinho, tá? 🙏'; chamarConsultora = true; }
+        }
+    } catch (e) {
+        console.error(`❌ Pix pedido pelo aluno ${numLimpo} não saiu: ${e.message}`);
+        texto = 'Não consegui gerar o Pix agora. Vou chamar uma consultora para te mandar certinho, tá? 🙏';
+        chamarConsultora = true;
+    }
+    const sent = await enviarRespostaCanal(canal, msg, telefoneReal, texto);
+    if (sent) await registrarMensagemEnviada(telefoneReal, texto, nomeContato, idSerializado(sent), false, 'text', null, canal);
+    if (chamarConsultora) await passarConversaParaHumano(numLimpo);
 }
 async function responderFluxo(numLimpo, nomeContato, texto) {
     const sent = await enviarRespostaCanal('whatsapp_cloud', { body: '' }, numLimpo, texto);
@@ -13099,8 +13137,9 @@ async function responderComIA({ msg, numLimpo, texto, telefoneReal, nomeContato,
             const nomeExibir = nomeParaIA || '';
             const pediuEnvioContrato = new RegExp(PADRAO_MARCADOR_ENVIAR_CONTRATO.source, 'i').test(respostaIARaw);
             const pediuEnvioAgenda = new RegExp(PADRAO_MARCADOR_ENVIAR_AGENDA.source, 'i').test(respostaIARaw);
+            const pediuEnvioPix = new RegExp(PADRAO_MARCADOR_ENVIAR_PIX.source, 'i').test(respostaIARaw);
             const pediuEncaminhar = new RegExp(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA.source, 'i').test(respostaIARaw);
-            const respostaSemMarcador = respostaIARaw.replace(PADRAO_MARCADOR_ENVIAR_CONTRATO, ' ').replace(PADRAO_MARCADOR_ENVIAR_AGENDA, ' ')
+            const respostaSemMarcador = respostaIARaw.replace(PADRAO_MARCADOR_ENVIAR_CONTRATO, ' ').replace(PADRAO_MARCADOR_ENVIAR_AGENDA, ' ').replace(PADRAO_MARCADOR_ENVIAR_PIX, ' ')
                 .replace(PADRAO_MARCADOR_ENCAMINHAR_CONSULTORA, ' ').trim();
             const respostaIA = nomeExibir
                 ? respostaSemMarcador.replace(/\[nome\]/gi, nomeExibir).replace(/\{nome\}/gi, nomeExibir)
@@ -13108,9 +13147,10 @@ async function responderComIA({ msg, numLimpo, texto, telefoneReal, nomeContato,
             const enviarPedidosDaIA = async () => {
                 if (pediuEnvioContrato) await enviarLinkContratoPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
                 if (pediuEnvioAgenda) await enviarLinkAgendaPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
+                if (pediuEnvioPix) await enviarPixPeloChat({ canal, msg, numLimpo, telefoneReal, nomeContato });
             };
 
-            if (!respostaIA && (pediuEnvioContrato || pediuEnvioAgenda || pediuEncaminhar)) {
+            if (!respostaIA && (pediuEnvioContrato || pediuEnvioAgenda || pediuEnvioPix || pediuEncaminhar)) {
                 await enviarPedidosDaIA();
                 if (pediuEncaminhar) await encaminharParaHumanoSeEncerrou('', numLimpo, true);
                 io.emit('bot_digitando', { telefone: numLimpo, ativo: false });
