@@ -2637,6 +2637,8 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
     if (!assumidaPorHumano && await tratarRespostaResponsavel({ numLimpo, texto, nomeContato })) return;
     // Aluno respondendo "Atualização CPF" / "Atualização Email": grava no GymFit (com atendente na conversa, grava sem responder).
     if (await tratarRespostaAtualizacaoCadastral({ numLimpo, texto, nomeContato, silencioso: !!assumidaPorHumano })) return;
+    // Aluno respondendo o pedido de @ do WhatsApp do ranking: grava no GymPulse (com atendente na conversa, grava sem responder).
+    if (await tratarRespostaArrobaRanking({ numLimpo, texto, nomeContato, silencioso: !!assumidaPorHumano })) return;
     // "Quer que te mande o link de pagamento?" → confirma nome e matrícula → gera o Pix no GymFit.
     if (!assumidaPorHumano && await tratarFluxoPagamentoPix({ numLimpo, texto, nomeContato })) return;
     // Ex-aluno que recebeu a mensagem de reativação: depois da conversa assentar, a IA registra negociação, tratativa e interesse no CRM do GymFit
@@ -6976,6 +6978,7 @@ async function responderMensagemPendenteAoLigarRobo(telefone) {
         if (ult.canal === 'whatsapp_cloud') {
             if (await tratarRespostaResponsavel({ numLimpo: telefone, texto, nomeContato })) return;
             if (await tratarRespostaAtualizacaoCadastral({ numLimpo: telefone, texto, nomeContato })) return;
+            if (await tratarRespostaArrobaRanking({ numLimpo: telefone, texto, nomeContato })) return;
             if (await tratarFluxoPagamentoPix({ numLimpo: telefone, texto, nomeContato })) return;
         }
         await processarComoRobo({ body: texto }, telefone, texto.toLowerCase(), telefone, nomeContato, ult.canal);
@@ -12746,6 +12749,73 @@ async function tratarRespostaAtualizacaoCadastral({ numLimpo, texto, nomeContato
         return true;
     } catch (e) {
         console.error(`❌ Atualização cadastral (${numLimpo}): ${e.message} — segue o fluxo normal.`);
+        return false;
+    }
+}
+
+// =====================================
+// @ DO INSTAGRAM (ranking do GymPulse)
+// =====================================
+// O WhatsApp do ranking (period "ranking", Template gympulse_ranking) vai só para quem não tem @ cadastrado e
+// pede: "Responda esta mensagem com o seu @ do Instagram". Quando o aluno responde com um @ (ou o link do perfil),
+// grava no GymPulse (função botpro-student-instagram, pela matrícula) e confirma — dali em diante ele é marcado nos
+// Stories do ranking. Só age se esse pedido saiu pra esse contato nos últimos 7 dias e ainda não foi respondido (a
+// nossa confirmação "Cadastramos o seu @" / "já estava cadastrado" fecha). Só aceita um @ claro: "@fulano", link
+// instagram.com/fulano, ou uma palavra sozinha com ponto/underline/número ("fran.fit") — "obrigada" não vira @.
+// Conversa com atendente: grava em silêncio. Qualquer erro: segue o fluxo normal do robô.
+const GYMPULSE_FUNCOES_URL = 'https://ndzbfvxnallshfiouszk.supabase.co/functions/v1';
+const PEDIDO_ARROBA = { pedido: /seu @ do instagram/i, respondido: /cadastramos o seu @|j[áa] estava cadastrado no gympulse/i };
+function extrairArrobaInstagram(texto) {
+    const t = String(texto || '').trim();
+    const link = t.match(/instagram\.com\/([A-Za-z0-9._]{1,30})/i);
+    const arroba = t.match(/(?:^|\s)@([A-Za-z0-9._]{1,30})/);
+    let u = link ? link[1] : arroba ? arroba[1] : (/^[A-Za-z0-9._]{1,30}$/.test(t) && /[._0-9]/.test(t) ? t : null);
+    if (!u) return null;
+    u = u.toLowerCase().replace(/\.+$/, ''); // ponto final da frase não faz parte do @
+    return /^[a-z0-9._]{1,30}$/.test(u) && !/^\.|\.\./.test(u) ? u : null;
+}
+async function pedidoArrobaEmAberto(numLimpo) {
+    const saidas = await db.all(`SELECT texto FROM conversas WHERE telefone = ? AND direcao = 'out' AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 30`,
+        [numLimpo, new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString()]);
+    for (const s of saidas) {
+        const t = s.texto || '';
+        if (PEDIDO_ARROBA.respondido.test(t)) return false;
+        if (PEDIDO_ARROBA.pedido.test(t)) return true;
+    }
+    return false;
+}
+async function gravarArrobaGympulse(matricula, instagram) {
+    const { webhookKey } = await obterConfigGympulse(); // mesma chave que o GymPulse usa pra chamar a BotPro (BOTPRO_API_KEY lá)
+    if (!webhookKey) throw new Error('chave da integração com o GymPulse não configurada');
+    const r = await fetch(`${GYMPULSE_FUNCOES_URL}/botpro-student-instagram`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${webhookKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matricula, instagram }),
+        signal: AbortSignal.timeout(15000),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `GymPulse HTTP ${r.status}`);
+    return j;
+}
+async function tratarRespostaArrobaRanking({ numLimpo, texto, nomeContato, silencioso = false }) {
+    try {
+        const instagram = extrairArrobaInstagram(texto);
+        if (!instagram) return false; // sem @ na mensagem: nem consulta o histórico
+        if (!(await pedidoArrobaEmAberto(numLimpo))) return false;
+        const matricula = await resolverMatriculaContato(numLimpo);
+        if (!matricula) { console.log(`ℹ️ @ do Instagram (${numLimpo}): contato sem matrícula vinculada — segue o fluxo normal.`); return false; }
+        const r = await gravarArrobaGympulse(matricula, instagram);
+        if (r.status === 'nao_encontrado') { console.log(`ℹ️ @ do Instagram (${numLimpo}): matrícula ${matricula} não achada no GymPulse — segue o fluxo normal.`); return false; }
+        console.log(`📸 @ do Instagram ${r.status === 'ja_tinha' ? 'já estava' : 'gravado'} no GymPulse para a matrícula ${matricula}: @${instagram} (via ${numLimpo}).`);
+        if (silencioso) return false;
+        const primeiro = (nomeContato && nomeContato !== numLimpo) ? nomeContato.split(' ')[0] : '';
+        const frase = r.status === 'ja_tinha'
+            ? `Obrigado${primeiro ? `, ${primeiro}` : ''}! 🧡 Seu @${instagram} já estava cadastrado no GymPulse.`
+            : `Pronto${primeiro ? `, ${primeiro}` : ''}! 🧡 Cadastramos o seu @${instagram} no GymPulse. Nos próximos rankings você vai ser marcado(a) nos Stories da @planetacorpoclubmais_.`;
+        await responderFluxo(numLimpo, nomeContato, frase);
+        return true;
+    } catch (e) {
+        console.error(`❌ @ do Instagram (${numLimpo}): ${e.message} — segue o fluxo normal.`);
         return false;
     }
 }
