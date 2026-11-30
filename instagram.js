@@ -95,8 +95,31 @@ function verificarAssinaturaWebhook(rawBody, assinaturaHeader, appSecret) {
     return crypto.timingSafeEqual(bufAssinatura, bufEsperada);
 }
 
+// Reage com ❤️ a uma mensagem recebida (ex.: a menção no Story que chega como mensagem) — é o "curtir"
+// que a API permite; o contato vê o coração na menção dele.
+async function reagirMensagemInstagram(igsid, mid, accessToken) {
+    if (!accessToken) throw new Error('Instagram não configurado: falta o Page Access Token (ver Configurações).');
+    return graphRequest('POST', 'me/messages', {
+        accessToken,
+        body: { recipient: { id: igsid }, sender_action: 'react', payload: { message_id: mid, reaction: 'love' } },
+    });
+}
+
+// Nome e @ do contato (o @ é usado para marcá-lo no repost). Sem cache: só é chamado a cada menção.
+async function obterPerfilInstagram(igsid, accessToken) {
+    try {
+        const r = await graphRequest('GET', igsid, { params: { fields: 'name,username' }, accessToken });
+        return { nome: r?.name || r?.username || igsid, username: r?.username || null };
+    } catch (e) {
+        console.error(`Erro ao buscar o perfil do usuário Instagram ${igsid}:`, e.message);
+        return { nome: igsid, username: null };
+    }
+}
+
 module.exports = {
     enviarMensagemInstagram,
     obterNomeUsuarioInstagram,
     verificarAssinaturaWebhook,
+    reagirMensagemInstagram,
+    obterPerfilInstagram,
 };

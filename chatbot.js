@@ -94,7 +94,7 @@ const Anthropic = require('@anthropic-ai/sdk').default;
 const moment = require('moment-timezone');
 // Tudo que era da Pacto agora vem do GymFit: consultas (aluno, parcelas, contratos, operações), matrícula de aluno novo e Pix de parcela.
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
-const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook } = require('./instagram');
+const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
 const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda } = require('./agenda');
 
@@ -2060,10 +2060,75 @@ async function processarWebhookInstagram(payload) {
 // (registerLead → salvarNaConversa → conversas_humano → modo humano/robô),
 // só que a entrega final passa por enviarRespostaCanal em vez de
 // enviarResposta(msg,...) direto — ver seção "DESPACHO DE RESPOSTA POR CANAL".
+// =====================================
+// MARCAÇÃO DA ACADEMIA NO STORY → ❤️ + REPOST
+// =====================================
+// Quando alguém marca a academia no Story, o Instagram manda uma mensagem com um anexo "story_mention" (link
+// temporário da foto/vídeo). Aqui: (1) reage com ❤️ à menção; (2) baixa a mídia na hora (o link expira) para
+// public/uploads; (3) registra no Bate Papo; (4) chama o Instagran (/api/zernio?acao=repost-mencao), que publica
+// a mesma mídia como Story da Academia marcando a pessoa. O "Adicionar ao seu story" nativo não existe na API.
+// Ligar/pausar e histórico: painel do Instagran (aba Academia). Chave compartilhada: REPOST_MENCAO_KEY (Railway e Vercel).
+// Sem limite por dia nem horário (decisão do Gilson, 30/11/2026). Qualquer falha fica no log; não afeta o robô.
+const INSTAGRAN_URL = process.env.INSTAGRAN_URL || 'https://redes-sociais-gilt-alpha.vercel.app';
+async function tratarMencaoStoryInstagram(evento, anexo) {
+    const igsid = evento.sender?.id;
+    const mid = evento.message?.mid;
+    if (!igsid || !mid) return;
+    const jaProcessado = await db.get('SELECT 1 FROM instagram_mensagens_processadas WHERE mid = ?', mid);
+    if (jaProcessado) return; // reentrega do mesmo evento
+    await db.run('INSERT OR IGNORE INTO instagram_mensagens_processadas (mid) VALUES (?)', mid);
+
+    const { pageAccessToken } = await obterConfigInstagram();
+    const perfil = await obterPerfilInstagram(igsid, pageAccessToken);
+    try {
+        await reagirMensagemInstagram(igsid, mid, pageAccessToken);
+    } catch (e) {
+        console.log(`ℹ️ Menção no Story (${perfil.username || igsid}): não deu pra reagir com ❤️ (${e.message}).`);
+    }
+
+    let mediaPath = null;
+    let tipo = 'image';
+    try {
+        const r = await fetch(anexo.payload.url, { signal: AbortSignal.timeout(60000) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const mime = (r.headers.get('content-type') || 'image/jpeg').split(';')[0];
+        tipo = mime.startsWith('video/') ? 'video' : 'image';
+        const nomeArquivo = `mencao_${Date.now()}_${Math.round(Math.random() * 1e9)}.${extensaoPorMimetype(mime)}`;
+        fs.writeFileSync(path.join(__dirname, 'public', 'uploads', nomeArquivo), Buffer.from(await r.arrayBuffer()));
+        mediaPath = '/uploads/' + nomeArquivo;
+    } catch (e) {
+        console.error(`❌ Menção no Story (${perfil.username || igsid}): não consegui baixar a mídia (${e.message}).`);
+    }
+
+    await salvarNaConversa(igsid, perfil.nome, 'in', '📸 Marcou a academia no Story', tipo, null, false, mediaPath, 'instagram');
+    io.emit('message_in', { from: igsid, nome: perfil.nome, text: '📸 Marcou a academia no Story', ts: Date.now() });
+
+    if (!mediaPath) return;
+    const chave = process.env.REPOST_MENCAO_KEY;
+    const dominio = process.env.RAILWAY_PUBLIC_DOMAIN;
+    if (!chave || !dominio) { console.log('ℹ️ Menção no Story: REPOST_MENCAO_KEY ou RAILWAY_PUBLIC_DOMAIN não configurados — repost desligado.'); return; }
+    try {
+        const resp = await fetch(`${INSTAGRAN_URL}/api/zernio?acao=repost-mencao`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-repost-key': chave },
+            body: JSON.stringify({ mid, url: `https://${dominio}${mediaPath}`, tipo, username: perfil.username, nome: perfil.nome }),
+            signal: AbortSignal.timeout(110000),
+        });
+        const j = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
+        console.log(`🔁 Menção no Story de ${perfil.username ? '@' + perfil.username : igsid}: ${j.duplicado ? 'já repostada' : j.status === 'pausado' ? 'repost pausado no painel' : 'repostada no Story da academia'}.`);
+    } catch (e) {
+        console.error(`❌ Menção no Story (${perfil.username || igsid}): repost falhou (${e.message}).`);
+    }
+}
+
 async function processarMensagemInstagram(evento) {
     // Ignora eco (mensagem que a própria Página mandou, ecoada de volta) e
     // qualquer evento sem texto de verdade (read/delivery receipt, postback).
     if (evento.message?.is_echo) return;
+    // Alguém marcou a academia no Story: reage com ❤️ e reposta como Story da Academia (tratarMencaoStoryInstagram).
+    const mencaoStory = (evento.message?.attachments || []).find(a => a?.type === 'story_mention' && a.payload?.url);
+    if (mencaoStory) { await tratarMencaoStoryInstagram(evento, mencaoStory); return; }
     const igsid = evento.sender?.id;
     const texto = evento.message?.text;
     const mid = evento.message?.mid;
