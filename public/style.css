@@ -159,6 +159,20 @@ body.sidebar-collapsed #badge-nao-lidas {
     color: var(--green);
     font-weight: 600;
 }
+/* Alerta de Gastos estourado: item "Painel de Controle" em vermelho neon piscando
+   (vence o verde do .active). Ver verificarAlertaGastos em app.js. */
+.nav-btn.alerta-gasto,
+.nav-btn.alerta-gasto.active {
+    color: #ff2d55;
+    background: rgba(255, 45, 85, 0.16);
+    font-weight: 700;
+    animation: alertaGastoNeon 1s ease-in-out infinite;
+}
+.nav-btn.alerta-gasto.active::before { background: #ff2d55; box-shadow: 0 0 10px #ff2d55; }
+@keyframes alertaGastoNeon {
+    0%, 100% { box-shadow: 0 0 4px #ff2d55, 0 0 12px rgba(255, 45, 85, 0.7), inset 0 0 6px rgba(255, 45, 85, 0.4); text-shadow: 0 0 6px #ff2d55, 0 0 14px #ff2d55; }
+    50% { box-shadow: 0 0 0 transparent; text-shadow: none; background: rgba(255, 45, 85, 0.04); }
+}
 .nav-btn.active::before {
     content: '';
     position: absolute;

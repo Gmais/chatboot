@@ -206,6 +206,24 @@
                 </div>
             </div>
 
+            <div class="card glass" id="alerta-gastos-card" style="margin-top:1.5rem">
+                <h3 style="margin-bottom:.3rem">🚨 Alerta de Gastos</h3>
+                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Limite de gasto com mensagens na Meta (custo real da conta da API Oficial). Se qualquer limite for atingido, o <strong>Painel de Controle</strong> no menu fica vermelho piscando. Deixe em branco o período que não quiser vigiar.</p>
+                <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-end">
+                    <label style="display:flex;flex-direction:column;gap:.3rem;font-size:.8rem;color:var(--text-2)">Diário (<span class="alerta-gastos-moeda">USD</span>)
+                        <input type="number" min="0" step="0.01" id="alerta-gasto-dia" placeholder="sem limite" style="width:140px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.5rem .7rem;color:var(--text-1);font-size:.85rem">
+                    </label>
+                    <label style="display:flex;flex-direction:column;gap:.3rem;font-size:.8rem;color:var(--text-2)">Semanal (<span class="alerta-gastos-moeda">USD</span>)
+                        <input type="number" min="0" step="0.01" id="alerta-gasto-semana" placeholder="sem limite" style="width:140px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.5rem .7rem;color:var(--text-1);font-size:.85rem">
+                    </label>
+                    <label style="display:flex;flex-direction:column;gap:.3rem;font-size:.8rem;color:var(--text-2)">Mensal (<span class="alerta-gastos-moeda">USD</span>)
+                        <input type="number" min="0" step="0.01" id="alerta-gasto-mes" placeholder="sem limite" style="width:140px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.5rem .7rem;color:var(--text-1);font-size:.85rem">
+                    </label>
+                    <button type="button" class="btn-primary" id="btn-alerta-gastos-salvar" style="padding:.55rem 1rem;font-size:.85rem">💾 Salvar limites</button>
+                </div>
+                <div id="alerta-gastos-status" style="display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:.9rem;font-size:.8rem;color:var(--text-3)"></div>
+            </div>
+
             <div class="card glass" style="margin-top:1.5rem">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:.3rem">
                     <h3 style="margin:0">🔀 Roteamento por Automação</h3>

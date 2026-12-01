@@ -773,6 +773,7 @@ navBtns.forEach(btn => {
             loadDisparoRoteamento();
             loadGympulseUsaWhatsappCloud();
             loadGympulseAtiva();
+            verificarAlertaGastos(true);
         }
         if (targetId === 'mensagens-section') loadRegras();
         if (targetId === 'ia-section') { loadIaConfig(); loadIaExemplosContagem(); }
@@ -3545,6 +3546,70 @@ disparoRoteamentoLista?.addEventListener('change', async (e) => {
         showToast('Erro', 'Não foi possível salvar o roteamento.', 'error');
     }
 });
+
+// =====================================
+// ALERTA DE GASTOS — limites diário/semanal/mensal e o menu piscando
+// =====================================
+const navPainelControle = document.querySelector('.nav-btn[data-target="dashboard-section"]');
+const alertaGastosStatus = document.getElementById('alerta-gastos-status');
+const btnAlertaGastosSalvar = document.getElementById('btn-alerta-gastos-salvar');
+const ROTULO_PERIODO_ALERTA = { dia: 'Hoje', semana: 'Últimos 7 dias', mes: 'Últimos 30 dias' };
+
+function formatarMoedaAlerta(valor, moeda) {
+    try { return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: moeda || 'USD' }).format(valor || 0); }
+    catch (_) { return `${moeda} ${(valor || 0).toFixed(2)}`; }
+}
+
+function aplicarAlertaGastos(status, preencherCampos = false) {
+    navPainelControle?.classList.toggle('alerta-gasto', !!status?.estourado);
+    if (navPainelControle) navPainelControle.title = status?.estourado ? 'Painel de Controle — LIMITE DE GASTO ATINGIDO' : 'Painel de Controle';
+    document.querySelectorAll('.alerta-gastos-moeda').forEach(el => { el.textContent = status?.moeda || 'USD'; });
+    if (!status?.periodos) return;
+    if (preencherCampos) {
+        for (const p of ['dia', 'semana', 'mes']) {
+            const input = document.getElementById(`alerta-gasto-${p}`);
+            if (input) input.value = status.periodos[p]?.limite ?? '';
+        }
+    }
+    if (!alertaGastosStatus) return;
+    alertaGastosStatus.innerHTML = ['dia', 'semana', 'mes'].map(p => {
+        const s = status.periodos[p] || {};
+        if (!s.limite) return `<span>${ROTULO_PERIODO_ALERTA[p]}: sem limite</span>`;
+        if (s.erro) return `<span style="color:var(--red)">${ROTULO_PERIODO_ALERTA[p]}: erro ao consultar (${String(s.erro).replace(/</g, '&lt;')})</span>`;
+        const pct = Math.round((s.gasto / s.limite) * 100);
+        const cor = s.atingido ? '#ff2d55' : (pct >= 80 ? 'var(--amber)' : 'var(--green)');
+        return `<span>${ROTULO_PERIODO_ALERTA[p]}: <strong style="color:${cor}">${formatarMoedaAlerta(s.gasto, status.moeda)}</strong> de ${formatarMoedaAlerta(s.limite, status.moeda)} (${pct}%)${s.atingido ? ' <strong style="color:#ff2d55">🚨 LIMITE ATINGIDO</strong>' : ''}</span>`;
+    }).join('');
+}
+
+async function verificarAlertaGastos(preencherCampos = false) {
+    try {
+        const res = await fetch('/api/alerta-gastos');
+        if (!res.ok) return;
+        aplicarAlertaGastos(await res.json(), preencherCampos);
+    } catch (_) { /* sem rede agora: tenta na próxima rodada */ }
+}
+
+btnAlertaGastosSalvar?.addEventListener('click', async () => {
+    const corpo = {};
+    for (const p of ['dia', 'semana', 'mes']) corpo[p] = document.getElementById(`alerta-gasto-${p}`)?.value || '';
+    btnAlertaGastosSalvar.disabled = true;
+    try {
+        const res = await fetch('/api/alerta-gastos', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+        const status = await res.json();
+        if (!res.ok) throw new Error(status.error || 'Falha ao salvar');
+        aplicarAlertaGastos(status, true);
+        showToast('Alerta de Gastos', status.estourado ? 'Limites salvos — já tem limite atingido!' : 'Limites salvos.', status.estourado ? 'error' : 'success', 4000);
+    } catch (e) {
+        showToast('Erro', 'Não foi possível salvar os limites.', 'error');
+    } finally {
+        btnAlertaGastosSalvar.disabled = false;
+    }
+});
+
+// Confere ao abrir o painel e a cada 5 min, em qualquer tela (o custo no servidor tem cache de 10 min).
+verificarAlertaGastos(true);
+setInterval(() => verificarAlertaGastos(false), 5 * 60 * 1000);
 
 // =====================================
 // GYMPULSE — liga/desliga geral das mensagens (botão no fim do card de Roteamento)

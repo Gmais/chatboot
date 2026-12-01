@@ -11504,6 +11504,7 @@ async function calcularCustosEnvio(periodo, debug = false) {
     const avisos = [];
     const amostras = {}; // pontos crus da Meta, só no ?debug=1
     let coexistencia = null; // { custo, volume, moeda } — total do número em CoEx, sem divisão por modelo
+    let totalConta = null; // { custo, volume } — total da WABA principal (pricing_analytics)
     let moeda = null;
     const { accessToken, wabas } = await wabasParaCusto();
     for (const { origem, wabaId } of wabas) {
@@ -11512,8 +11513,15 @@ async function calcularCustosEnvio(periodo, debug = false) {
             const nomePorId = new Map(templates.map(t => [String(t.id), t.name]));
             const porId = await custoTemplatesWhatsappCloud([...nomePorId.keys()], inicioUnix, fimUnix, { accessToken, wabaId });
             amostras[origem] = porId.amostra;
-            // Conferência (só no ?debug=1): total da WABA pelo pricing_analytics, independente do por-modelo.
-            if (debug) amostras[`${origem}_total`] = await custoTotalWabaWhatsappCloud(inicioUnix, fimUnix, { accessToken, wabaId }).catch(e => ({ erro: e.message }));
+            // Total da CONTA no período (pricing_analytics): inclui Templates que não
+            // estão ligados a nenhuma mensagem. É o que o Alerta de Gastos compara.
+            if (origem === 'principal') {
+                try {
+                    const t = await custoTotalWabaWhatsappCloud(inicioUnix, fimUnix, { accessToken, wabaId });
+                    totalConta = { custo: t.custo, volume: t.volume };
+                    amostras.principal_total = t;
+                } catch (e) { amostras.principal_total = { erro: e.message }; }
+            }
             for (const [id, v] of porId) {
                 const nome = nomePorId.get(id);
                 if (!nome) continue;
@@ -11569,18 +11577,91 @@ async function calcularCustosEnvio(periodo, debug = false) {
         if (v) { gympulse.custo += v.custo; gympulse.enviados += v.enviados; }
     }
     const totalGeral = [...custoPorNome.values()].reduce((s, v) => s + v.custo, 0);
-    return { periodo, inicio: new Date(inicioUnix * 1000).toISOString(), moeda: moeda || 'BRL', total: totalGeral, mensagens: porMensagem, automacoes: porAutomacao, gympulse, coexistencia, erros, avisos, amostras };
+    return { periodo, inicio: new Date(inicioUnix * 1000).toISOString(), moeda: moeda || 'BRL', total: totalGeral, mensagens: porMensagem, automacoes: porAutomacao, gympulse, coexistencia, total_conta: totalConta, erros, avisos, amostras };
+}
+
+// Mesmo cache de 10 min pra tela de custos e pro Alerta de Gastos.
+async function custosEnvioComCache(periodo, { forcar = false, debug = false } = {}) {
+    const cache = custosEnvioCache.get(periodo);
+    if (cache && !forcar && !debug && Date.now() - cache.em < CUSTOS_ENVIO_CACHE_MS) return cache.dados;
+    const { amostras, ...dados } = await calcularCustosEnvio(periodo, debug);
+    // Só guarda em cache quando veio pelo menos uma WABA sem erro.
+    if (dados.erros.length < (await wabasParaCusto()).wabas.length) custosEnvioCache.set(periodo, { em: Date.now(), dados });
+    return debug ? { ...dados, amostras } : dados;
 }
 
 app.get('/api/custos-envio', async (req, res) => {
     const periodo = DIAS_POR_PERIODO_CUSTO[req.query.periodo] ? req.query.periodo : 'semana';
     try {
-        const cache = custosEnvioCache.get(periodo);
-        if (cache && Date.now() - cache.em < CUSTOS_ENVIO_CACHE_MS && req.query.atualizar !== '1') return res.json(cache.dados);
-        const { amostras, ...dados } = await calcularCustosEnvio(periodo, req.query.debug === '1');
-        // Só guarda em cache quando veio pelo menos uma WABA sem erro.
-        if (dados.erros.length < (await wabasParaCusto()).wabas.length) custosEnvioCache.set(periodo, { em: Date.now(), dados });
-        res.json(req.query.debug === '1' ? { ...dados, amostras } : dados);
+        res.json(await custosEnvioComCache(periodo, { forcar: req.query.atualizar === '1', debug: req.query.debug === '1' }));
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// =====================================
+// ALERTA DE GASTOS (limites diário/semanal/mensal — Painel de Controle)
+// =====================================
+// Limite na moeda da conta da API Oficial (a Meta cobra nela). Gasto do
+// período = total da conta (pricing_analytics); se essa consulta falhar, a
+// soma por modelo. Coexistência entra só se for na mesma moeda. Estourou
+// qualquer limite → o item "Painel de Controle" do menu pisca em vermelho.
+const PERIODOS_ALERTA_GASTO = ['dia', 'semana', 'mes'];
+
+async function obterLimitesGasto() {
+    const rows = await db.all("SELECT chave, valor FROM configuracoes WHERE chave LIKE 'alerta_gasto_%'");
+    const limites = { dia: null, semana: null, mes: null };
+    for (const r of rows) {
+        const periodo = r.chave.replace('alerta_gasto_', '');
+        const valor = Number(r.valor);
+        if (periodo in limites && valor > 0) limites[periodo] = valor;
+    }
+    return limites;
+}
+
+function gastoDoPeriodo(dados) {
+    let gasto = dados.total_conta ? dados.total_conta.custo : dados.total;
+    if (dados.coexistencia?.custo && (!dados.coexistencia.moeda || dados.coexistencia.moeda === dados.moeda)) gasto += dados.coexistencia.custo;
+    return gasto;
+}
+
+async function statusAlertaGastos() {
+    const limites = await obterLimitesGasto();
+    const periodos = {};
+    let moeda = null;
+    let estourado = false;
+    for (const p of PERIODOS_ALERTA_GASTO) {
+        if (!limites[p]) { periodos[p] = { limite: null }; continue; }
+        try {
+            const dados = await custosEnvioComCache(p);
+            moeda = moeda || dados.moeda;
+            const gasto = gastoDoPeriodo(dados);
+            const atingido = gasto >= limites[p];
+            periodos[p] = { limite: limites[p], gasto, atingido, fonte: dados.total_conta ? 'conta' : 'modelos' };
+            estourado = estourado || atingido;
+        } catch (e) {
+            periodos[p] = { limite: limites[p], erro: e.message };
+        }
+    }
+    return { moeda: moeda || 'USD', estourado, periodos };
+}
+
+app.get('/api/alerta-gastos', async (req, res) => {
+    try {
+        res.json(await statusAlertaGastos());
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/alerta-gastos', async (req, res) => {
+    try {
+        for (const p of PERIODOS_ALERTA_GASTO) {
+            const valor = Number(String(req.body?.[p] ?? '').replace(',', '.'));
+            if (valor > 0) await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', [`alerta_gasto_${p}`, String(valor)]);
+            else await db.run('DELETE FROM configuracoes WHERE chave = ?', `alerta_gasto_${p}`);
+        }
+        res.json(await statusAlertaGastos());
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
