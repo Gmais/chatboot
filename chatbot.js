@@ -11646,6 +11646,20 @@ async function custosEnvioComCache(periodo, { forcar = false, debug = false } = 
     return debug ? { ...dados, amostras } : dados;
 }
 
+// Consultar a Meta pros 3 períodos leva ~80s (dezenas de chamadas). Renova o
+// cache em segundo plano a cada 9 min (antes dos 10 de validade), pra tela e o
+// Alerta de Gastos sempre responderem do cache em vez de esperar a Meta.
+async function renovarCacheCustosEnvio() {
+    for (const p of Object.keys(DIAS_POR_PERIODO_CUSTO)) {
+        try { await custosEnvioComCache(p, { forcar: true }); }
+        catch (e) { console.log(`ℹ️ Custos de envio: renovação do cache (${p}) falhou — ${e.message}`); }
+    }
+}
+setTimeout(() => {
+    renovarCacheCustosEnvio();
+    setInterval(renovarCacheCustosEnvio, 9 * 60 * 1000);
+}, 60 * 1000);
+
 app.get('/api/custos-envio', async (req, res) => {
     const periodo = DIAS_POR_PERIODO_CUSTO[req.query.periodo] ? req.query.periodo : 'semana';
     try {
