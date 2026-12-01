@@ -40,7 +40,11 @@ function graphRequest(method, path, { params, body, accessToken, version } = {})
                 let parsed = null;
                 try { parsed = data ? JSON.parse(data) : null; } catch (_) { /* corpo de erro às vezes não é JSON */ }
                 if (res.statusCode < 200 || res.statusCode >= 300) {
-                    reject(new Error(parsed?.error?.message || data || `Erro HTTP ${res.statusCode}`));
+                    const erro = new Error(parsed?.error?.message || data || `Erro HTTP ${res.statusCode}`);
+                    // Detalhe completo da Meta (code/error_subcode/error_user_msg/fbtrace_id) à
+                    // parte — a mensagem continua igual pra quem já compara o texto.
+                    erro.graph = parsed?.error || null;
+                    reject(erro);
                     return;
                 }
                 resolve(parsed);
@@ -267,18 +271,32 @@ async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { a
         atual.custo += Number((p.cost || []).find(c => c.type === 'amount_spent')?.value) || 0;
         porTemplate.set(String(p.template_id), atual);
     };
+    // A documentação mostra os parâmetros em formatos diferentes na tabela e no
+    // exemplo (DAILY x daily, lista com vírgula x array JSON). Tenta cada formato
+    // na 1ª chamada e segue com o primeiro que a Meta aceitar.
+    const formatos = [
+        { granularity: 'DAILY', metric_types: 'COST,SENT,DELIVERED' },
+        { granularity: 'DAILY', metric_types: '["COST","SENT","DELIVERED"]' },
+        { granularity: 'daily', metric_types: 'cost,sent,delivered' },
+    ];
+    let formato = null;
+    const consultar = async (params) => {
+        if (formato) return graphRequest('GET', `${wabaId}/template_analytics`, { accessToken, params: { ...params, ...formato } });
+        let ultimoErro;
+        for (const f of formatos) {
+            try {
+                const r = await graphRequest('GET', `${wabaId}/template_analytics`, { accessToken, params: { ...params, ...f } });
+                formato = f;
+                return r;
+            } catch (e) { ultimoErro = e; }
+        }
+        throw ultimoErro;
+    };
     for (let i = 0; i < templateIds.length; i += 10) {
         const lote = templateIds.slice(i, i + 10);
         let after = null;
         do {
-            const resultado = await graphRequest('GET', `${wabaId}/template_analytics`, {
-                accessToken,
-                params: {
-                    start: inicioUnix, end: fimUnix, granularity: 'DAILY',
-                    metric_types: 'COST,SENT,DELIVERED', template_ids: `[${lote.join(',')}]`,
-                    ...(after ? { after } : {}),
-                },
-            });
+            const resultado = await consultar({ start: inicioUnix, end: fimUnix, template_ids: `[${lote.join(',')}]`, ...(after ? { after } : {}) });
             for (const bloco of resultado?.data || []) {
                 if (Array.isArray(bloco.data_points)) bloco.data_points.forEach(somar);
                 else somar(bloco);

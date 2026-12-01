@@ -11513,7 +11513,10 @@ async function calcularCustosEnvio(periodo) {
             }
             if (!moeda) moeda = await moedaWabaWhatsappCloud({ accessToken, wabaId }).catch(() => null);
         } catch (e) {
-            erros.push({ origem, erro: e.message });
+            const g = e.graph;
+            const detalhe = g ? ` [code ${g.code ?? '?'}${g.error_subcode ? `/${g.error_subcode}` : ''}${g.error_user_msg ? `: ${g.error_user_msg}` : ''}]` : '';
+            console.log(`ℹ️ Custos de envio: Meta recusou template_analytics da WABA ${origem} — ${e.message}${detalhe}${g?.fbtrace_id ? ` (fbtrace ${g.fbtrace_id})` : ''}`);
+            erros.push({ origem, erro: e.message + detalhe });
         }
     }
 
