@@ -173,6 +173,11 @@ body.sidebar-collapsed #badge-nao-lidas {
     0%, 100% { box-shadow: 0 0 4px #ff2d55, 0 0 12px rgba(255, 45, 85, 0.7), inset 0 0 6px rgba(255, 45, 85, 0.4); text-shadow: 0 0 6px #ff2d55, 0 0 14px #ff2d55; }
     50% { box-shadow: 0 0 0 transparent; text-shadow: none; background: rgba(255, 45, 85, 0.04); }
 }
+/* Mensagem que o WhatsApp confirmou que NÃO foi entregue (ack < 0): borda vermelha. */
+.chat-bubble.falha-envio {
+    border: 1.5px solid var(--red) !important;
+    box-shadow: 0 0 0 1px rgba(255, 59, 48, 0.25), 0 0 10px rgba(255, 59, 48, 0.25);
+}
 .nav-btn.active::before {
     content: '';
     position: absolute;

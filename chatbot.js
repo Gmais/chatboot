@@ -2232,6 +2232,18 @@ async function obterConfigWhatsappCloudPara(telefone) {
     return { ...config, phoneNumberId: rota.phone_number_id };
 }
 
+// Config pra mandar pelo número em Coexistência (mesmo token da API Oficial,
+// phone_number_id do celular). null se a Coexistência estiver desligada ou
+// sem número detectado.
+async function configCoexParaEnvio() {
+    const coex = await obterConfigCoex();
+    if (!coex.ativa || !coex.phoneNumberId) return null;
+    const principal = await obterConfigWhatsappCloud();
+    if (!principal.accessToken) return null;
+    const wabaCoex = (await db.get("SELECT valor FROM configuracoes WHERE chave = 'whatsapp_coex_waba_id'"))?.valor || null;
+    return { ...principal, phoneNumberId: coex.phoneNumberId, wabaId: wabaCoex || principal.wabaId, viaCoex: true };
+}
+
 async function registrarRotaWhatsappCloud(telefone, phoneNumberId) {
     if (!telefone || !phoneNumberId) return;
     await db.run(
@@ -7248,7 +7260,16 @@ app.post('/api/conversas/:telefone/enviar', async (req, res) => {
         const textoFinal = await substituirPlaceholdersPessoais(texto.trim(), telefone);
         const nome = await resolverNomeContato(telefone);
 
-        const envio = await escolherCanalEnvioManual(telefone);
+        let envio = await escolherCanalEnvioManual(telefone);
+        const mensagemId = Number(req.body?.mensagemId) || null;
+        // Conversa iniciada pelo botão "+" do Bate Papo sai SEMPRE pelo número
+        // em Coexistência (pedido do usuário, 01/12) — exceto mensagem do menu
+        // "/", que segue o roteamento dela (Painel → Mensagens Personalizadas).
+        let viaCoexNovaConversa = false;
+        if (req.body?.novaConversa && !mensagemId && envio.canal !== 'instagram') {
+            const configCoex = await configCoexParaEnvio();
+            if (configCoex) { envio = { canal: 'whatsapp_cloud', configCloud: configCoex }; viaCoexNovaConversa = true; }
+        }
         if (envio.erro) return res.status(400).json({ error: envio.erro });
         if (envio.canal === 'instagram') {
             const { pageAccessToken } = await obterConfigInstagram();
@@ -7260,13 +7281,26 @@ app.post('/api/conversas/:telefone/enviar', async (req, res) => {
             // Veio do menu "/" sem edição (o painel só manda mensagemId nesse
             // caso) e o contato está fora da janela de 24h: tenta o Template
             // pelo número marcado em "Mensagens Personalizadas" no Painel.
-            const mensagemId = Number(req.body?.mensagemId) || null;
-            if (mensagemId && !(await contatoRespondeuNasUltimas24h(telefone))
+            const dentroDaJanela = await contatoRespondeuNasUltimas24h(telefone);
+            if (mensagemId && !dentroDaJanela
                 && await enviarMensagemPersonalizadaComoTemplate(telefone, mensagemId, textoFinal, nome)) {
                 return res.json({ success: true, template: true });
             }
+            // Texto livre pela API pra contato fora da janela de 24h: a Meta aceita
+            // na hora e recusa a entrega minutos depois ("Re-engagement message").
+            // Avisa ANTES, e só manda se o operador confirmar (forcar).
+            if (!dentroDaJanela && !req.body?.forcar) {
+                return res.status(409).json({
+                    codigo: 'fora_janela_24h',
+                    error: 'Esse contato não escreve há mais de 24h: texto livre pela API não chega. Use uma mensagem do menu "/" (modelo aprovado) ou mande pelo celular.',
+                });
+            }
             const resultado = await enviarMensagemWhatsappCloud(telefone, textoFinal, envio.configCloud);
             await registrarMensagemEnviada(telefone, textoFinal, nome, resultado?.messages?.[0]?.id || null, true, 'text', null, 'whatsapp_cloud');
+            // Nova conversa pela Coexistência: as próximas respostas manuais
+            // também saem pelo celular (mesma rota que o webhook grava quando
+            // o contato responde).
+            if (viaCoexNovaConversa) await registrarRotaWhatsappCloud(telefone, envio.configCloud.phoneNumberId);
             return res.json({ success: true });
         }
         const canalContato = envio.canal;

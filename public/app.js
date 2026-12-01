@@ -3434,6 +3434,16 @@ async function loadDisparoRoteamento() {
     }
 }
 
+// Custo da linha no período escolhido (0 sem dado) e ordenação pedida pelo
+// usuário: maior gasto em cima, empate (inclusive zero) em ordem alfabética.
+function custoDaLinha(tipo, id) {
+    const v = tipo === 'gympulse' ? custosEnvioDados?.gympulse : custosEnvioDados?.[tipo]?.[id];
+    return Number(v?.custo) || 0;
+}
+function ordenarPorCustoENome(lista, custoDe, nomeDe) {
+    return [...lista].sort((a, b) => (custoDe(b) - custoDe(a)) || String(nomeDe(a)).localeCompare(String(nomeDe(b)), 'pt-BR', { sensitivity: 'base' }));
+}
+
 function renderDisparoRoteamentoLista() {
     renderRoteamentoMensagensLista();
     if (!disparoRoteamentoLista) return;
@@ -3445,7 +3455,11 @@ function renderDisparoRoteamentoLista() {
         disparoRoteamentoLista.innerHTML = '<p style="color:var(--text-3);font-size:.82rem;text-align:center;padding:1rem">Nenhuma automação criada ainda — crie uma em "Automação" pra configurar o roteamento dela aqui.</p>';
         return;
     }
-    disparoRoteamentoLista.innerHTML = disparoRoteamentoAutomacoesCache.map(a => {
+    // Gympulse entra na ordenação como mais uma automação.
+    const itensAutomacao = [...disparoRoteamentoAutomacoesCache, { id: 'gympulse', nome: 'Gympulse' }];
+    const ordenadas = ordenarPorCustoENome(itensAutomacao, a => custoDaLinha(a.id === 'gympulse' ? 'gympulse' : 'automacoes', a.id), a => a.nome);
+    disparoRoteamentoLista.innerHTML = ordenadas.map(a => {
+        if (a.id === 'gympulse') return linhaGympulseRoteamento();
         const chave = String(a.id);
         const selecionados = disparoRoteamentoCache[chave] || [];
         return `
@@ -3469,7 +3483,7 @@ function renderDisparoRoteamentoLista() {
                 ${celulaCustoEnvio('automacoes', a.id)}
             </div>
         `;
-    }).join('') + linhaGympulseRoteamento();
+    }).join('');
 }
 
 // Gympulse como mais uma "automação" da lista: API Oficial / Coexistência
@@ -3514,7 +3528,7 @@ function renderRoteamentoMensagensLista() {
         roteamentoMensagensLista.innerHTML = '<p style="color:var(--text-3);font-size:.82rem;text-align:center;padding:1rem">Nenhuma Mensagem Personalizada criada ainda.</p>';
         return;
     }
-    roteamentoMensagensLista.innerHTML = roteamentoMensagensCache.map(m => {
+    roteamentoMensagensLista.innerHTML = ordenarPorCustoENome(roteamentoMensagensCache, m => custoDaLinha('mensagens', m.id), m => m.nome).map(m => {
         const chave = `msg:${m.id}`;
         const selecionados = disparoRoteamentoCache[chave] || [];
         let temTemplate = false;
@@ -4961,7 +4975,8 @@ const CM = (() => {
         if (m.id) wrap.dataset.msgId = m.id;
 
         const isManual = m.manual === true;
-        const bubbleClass = `chat-bubble ${m.direcao}${isManual ? ' manual' : ''}`;
+        const falhouEnvio = m.direcao === 'out' && m.ack !== null && m.ack !== undefined && Number(m.ack) < 0;
+        const bubbleClass = `chat-bubble ${m.direcao}${isManual ? ' manual' : ''}${falhouEnvio ? ' falha-envio' : ''}`;
 
         let senderLabel = '';
         if (m.direcao === 'out') {
@@ -5023,6 +5038,9 @@ const CM = (() => {
         // texto livre, como sempre.
         const mensagemId = (mensagemSlashEscolhida && texto === mensagemSlashEscolhida.texto) ? mensagemSlashEscolhida.id : null;
         mensagemSlashEscolhida = null;
+        const soDigitos = t => String(t || '').replace(/\D/g, '');
+        const novaConversa = !!novaConversaTelefone && soDigitos(novaConversaTelefone) === soDigitos(activePhone);
+        const corpoEnvio = { texto, ...(mensagemId ? { mensagemId } : {}), ...(novaConversa ? { novaConversa: true } : {}) };
 
         chatInput.value = '';
         chatInput.style.height = 'auto';
@@ -5032,10 +5050,22 @@ const CM = (() => {
             const res = await fetch(`/api/conversas/${encodeURIComponent(activePhone)}/enviar`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(mensagemId ? { texto, mensagemId } : { texto })
+                body: JSON.stringify(corpoEnvio)
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Erro ao enviar');
+            let data = await res.json();
+            if (res.status === 409 && data.codigo === 'fora_janela_24h') {
+                if (!confirm(`${data.error}\n\nEnviar mesmo assim?`)) {
+                    chatInput.value = texto; // devolve o texto pra caixa
+                    return;
+                }
+                const res2 = await fetch(`/api/conversas/${encodeURIComponent(activePhone)}/enviar`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...corpoEnvio, forcar: true })
+                });
+                data = await res2.json();
+                if (!res2.ok) throw new Error(data.error || 'Erro ao enviar');
+            } else if (!res.ok) throw new Error(data.error || 'Erro ao enviar');
             // A bolha já vai aparecer via evento socket nova_mensagem
         } catch(err) {
             showToast('Erro ao enviar', err.message, 'error');
@@ -5049,6 +5079,7 @@ const CM = (() => {
     // ---- Menu "/" de mensagens pré-definidas ----
     let mensagensSlash = [];
     let mensagemSlashEscolhida = null; // { id, texto } da última escolhida no menu "/" (ver sendManual)
+    let novaConversaTelefone = null; // telefone aberto pelo botão "+" (Nova conversa)
     let slashFiltradas = [];
     let slashIndex = -1;
 
@@ -5388,6 +5419,8 @@ const CM = (() => {
             const item = e.target.closest('.nova-conversa-item');
             if (!item) return;
             modalNovaConversa?.classList.remove('open');
+            // Conversa aberta pelo "+": o envio sai pela Coexistência (ver /enviar).
+            novaConversaTelefone = item.dataset.telefone;
             openChat(item.dataset.telefone);
         });
 
@@ -5520,6 +5553,7 @@ const CM = (() => {
             const bolha = chatMessages?.querySelector(`.chat-bubble-wrap[data-msg-id="${id}"]`);
             const tempoEl = bolha?.querySelector('.bubble-time');
             if (tempoEl) tempoEl.innerHTML = `${formatHoraCompleta(tempoEl.dataset.ts || '')}${buildAckHtml({ direcao: 'out', ack })}`;
+            bolha?.querySelector('.chat-bubble')?.classList.toggle('falha-envio', Number(ack) < 0);
         });
 
         // Mensagem editada/excluída em OUTRA aba/sessão — reflete aqui também.
