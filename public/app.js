@@ -3469,7 +3469,39 @@ function renderDisparoRoteamentoLista() {
                 ${celulaCustoEnvio('automacoes', a.id)}
             </div>
         `;
-    }).join('');
+    }).join('') + linhaGympulseRoteamento();
+}
+
+// Gympulse como mais uma "automação" da lista: API Oficial / Coexistência
+// (chave 'gympulse' no roteamento), liga/desliga das mensagens e o custo.
+function linhaGympulseRoteamento() {
+    const selecionados = disparoRoteamentoCache.gympulse || [];
+    const numerosApi = disparoNumerosCache.filter(n => n.tipo === 'cloud_api');
+    return `
+        <div class="disparo-roteamento-row" data-campanha="gympulse" style="display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.5rem 0;border-bottom:1px solid rgba(255,255,255,0.05)">
+            <span style="min-width:220px;font-size:.85rem;color:var(--text-1)" title="Resumo de treino (diário/semanal), ranking e mensagens de engajamento. Nenhum número marcado = manda direto pelo número principal.">
+                <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:.4rem"></span>
+                🏋️ Gympulse
+            </span>
+            <div style="display:flex;gap:.8rem;flex-wrap:wrap">
+                ${numerosApi.map(n => `
+                    <label style="display:flex;align-items:center;gap:.3rem;cursor:pointer;font-size:.8rem;color:var(--text-2)">
+                        <input type="checkbox" class="disparo-roteamento-check" data-campanha="gympulse" data-numero-id="${n.id}" ${selecionados.includes(n.id) ? 'checked' : ''} style="accent-color:var(--green)">
+                        ${n.nome}
+                    </label>
+                `).join('')}
+                <label title="Tenta primeiro o número do celular da recepção (Coexistência); se falhar, manda pela API Oficial" style="display:flex;align-items:center;gap:.3rem;cursor:pointer;font-size:.8rem;color:var(--text-2)">
+                    <input type="checkbox" class="disparo-roteamento-check" data-campanha="gympulse" data-numero-id="-1" ${selecionados.includes(-1) ? 'checked' : ''} style="accent-color:var(--green)">
+                    WhatsApp Coexistência (celular)
+                </label>
+            </div>
+            <div style="display:flex;align-items:center;gap:.4rem">
+                <span id="gympulse-ativa-rotulo" style="font-size:.75rem;font-weight:600;color:${gympulseAtiva ? 'var(--green)' : 'var(--text-3)'}">${gympulseAtiva ? 'Ativadas' : 'Desativadas'}</span>
+                <button type="button" class="toggle-btn ${gympulseAtiva ? 'on' : 'off'}" id="btn-gympulse-ativa" title="Liga/desliga as mensagens do Gympulse pros alunos (desligado = recebe do Gympulse e não envia nada)" aria-label="Ligar ou desligar as mensagens do Gympulse"></button>
+            </div>
+            ${celulaCustoEnvio('gympulse', null)}
+        </div>
+    `;
 }
 
 // Mensagens Personalizadas: só a API Oficial e a Coexistência (os números do
@@ -3614,11 +3646,12 @@ setInterval(() => verificarAlertaGastos(false), 5 * 60 * 1000);
 // =====================================
 // GYMPULSE — liga/desliga geral das mensagens (botão no fim do card de Roteamento)
 // =====================================
-const btnGympulseAtiva = document.getElementById('btn-gympulse-ativa');
-const gympulseAtivaRotulo = document.getElementById('gympulse-ativa-rotulo');
 let gympulseAtiva = true;
 
+// O botão fica na linha "Gympulse" da lista de Roteamento (recriada a cada render).
 function renderGympulseAtiva() {
+    const btnGympulseAtiva = document.getElementById('btn-gympulse-ativa');
+    const gympulseAtivaRotulo = document.getElementById('gympulse-ativa-rotulo');
     if (btnGympulseAtiva) btnGympulseAtiva.className = `toggle-btn ${gympulseAtiva ? 'on' : 'off'}`;
     if (gympulseAtivaRotulo) {
         gympulseAtivaRotulo.textContent = gympulseAtiva ? 'Ativadas' : 'Desativadas';
@@ -3627,7 +3660,6 @@ function renderGympulseAtiva() {
 }
 
 async function loadGympulseAtiva() {
-    if (!btnGympulseAtiva) return;
     try {
         const res = await fetch('/api/gympulse/ativa');
         gympulseAtiva = (await res.json()).ativa !== false;
@@ -3637,7 +3669,8 @@ async function loadGympulseAtiva() {
     }
 }
 
-btnGympulseAtiva?.addEventListener('click', async () => {
+disparoRoteamentoLista?.addEventListener('click', async (e) => {
+    if (!e.target.closest('#btn-gympulse-ativa')) return;
     const ativar = !gympulseAtiva;
     if (!ativar && !confirm('Desativar as mensagens do Gympulse? Os alunos param de receber resumo de treino, ranking e mensagens de engajamento até ativar de novo.')) return;
     try {

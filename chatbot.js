@@ -2415,7 +2415,8 @@ async function replicarTemplatesDasAutomacoesParaCoex() {
         const automacoes = regras.filter(r => /^\d+$/.test(r.campanha_chave) && marcadaCoex(r));
         // Mensagens Personalizadas marcadas pra Coexistência (chave "msg:<id>") também.
         const mensagensMarcadas = regras.filter(r => /^msg:\d+$/.test(r.campanha_chave) && marcadaCoex(r));
-        if (automacoes.length === 0 && mensagensMarcadas.length === 0) return;
+        const gympulseCoex = regras.some(r => r.campanha_chave === 'gympulse' && marcadaCoex(r));
+        if (automacoes.length === 0 && mensagensMarcadas.length === 0 && !gympulseCoex) return;
         const nomes = new Set();
         for (const r of automacoes) {
             for (const msg of await poolMensagensDaAutomacao(Number(r.campanha_chave))) {
@@ -2426,6 +2427,7 @@ async function replicarTemplatesDasAutomacoesParaCoex() {
             const msg = await db.get('SELECT template_whatsapp FROM mensagens_personalizadas WHERE id = ?', Number(r.campanha_chave.slice(4)));
             try { const t = JSON.parse(msg?.template_whatsapp || 'null'); if (t?.nome) nomes.add(t.nome); } catch (_) { }
         }
+        if (gympulseCoex) TEMPLATES_GYMPULSE_CUSTO.forEach(n => nomes.add(n));
         if (nomes.size === 0) return;
         const daPrincipal = new Map((await listarTemplatesWhatsappCloud(principal)).map(t => [t.name, t]));
         const daCoex = new Set((await listarTemplatesWhatsappCloud({ accessToken: principal.accessToken, wabaId: wabaCoex })).map(t => t.name));
@@ -3508,6 +3510,20 @@ app.put('/api/gympulse/config', async (req, res) => {
     res.json({ success: true, webhook_key: novaChave });
 });
 
+// Roteamento do Gympulse (linha "Gympulse" na lista de automações do Painel):
+// chave 'gympulse' em disparo_roteamento, mesma regra das automações
+// (Coexistência primeiro, API Oficial de reserva; nada marcado = direto pelo
+// Principal). Sem linha ainda = herda o checkbox antigo
+// gympulse_usa_whatsapp_cloud (ligado por padrão = só a API Oficial).
+async function idsRoteamentoGympulse() {
+    const regra = await db.get("SELECT numeros_ids FROM disparo_roteamento WHERE campanha_chave = 'gympulse'");
+    if (regra?.numeros_ids) return regra.numeros_ids.split(',').filter(Boolean).map(Number);
+    const legado = await db.get("SELECT valor FROM configuracoes WHERE chave = 'gympulse_usa_whatsapp_cloud'");
+    if (legado?.valor === 'false') return [];
+    const rowCloudApi = await db.get("SELECT id FROM disparo_numeros WHERE tipo = 'cloud_api' LIMIT 1");
+    return rowCloudApi ? [rowCloudApi.id] : [];
+}
+
 // Liga/desliga geral das mensagens do Gympulse (botão no Painel de Controle) —
 // ligado por padrão: ausência da chave = ligado, como sempre funcionou.
 async function gympulseMensagensAtivas() {
@@ -3619,9 +3635,11 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
         // completo enquanto o template não estiver aprovado na Meta — nesse
         // caso já entra direto no número principal, sem tentar a Cloud API.
         let enviadoPelaCloudApi = false;
-        const gympulseUsaCloudApiRow = await db.get("SELECT valor FROM configuracoes WHERE chave = 'gympulse_usa_whatsapp_cloud'");
-        const gympulseUsaCloudApi = gympulseUsaCloudApiRow?.valor !== 'false';
-        const configWhatsappCloud = gympulseUsaCloudApi ? await obterConfigWhatsappCloud() : null;
+        // Números marcados na linha "Gympulse" do Roteamento: Coexistência
+        // primeiro, API Oficial de reserva (configsEnvioCloudPorIds); nenhum
+        // marcado = direto pelo número principal, como o checkbox antigo.
+        const configsGympulse = await configsEnvioCloudPorIds(await idsRoteamentoGympulse());
+        let configWhatsappCloud = configsGympulse[0] || null;
         // Mensagens de engajamento (period = inactive_7d/performance_drop/welcome/
         // points_milestone/level_up/fitcoins_100) já têm Template PRÓPRIO aprovado
         // na Meta pra cada uma (gympulse_inativo_7d, gympulse_fitcoins etc — vistos
@@ -3687,7 +3705,11 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             }
         }
 
-        if (configWhatsappCloud?.accessToken && configWhatsappCloud?.phoneNumberId) {
+        for (const configTentativa of configsGympulse) {
+            if (enviadoPelaCloudApi) break;
+            configWhatsappCloud = configTentativa;
+            if (!(configWhatsappCloud?.accessToken && configWhatsappCloud?.phoneNumberId)) continue;
+            if (configWhatsappCloud.viaCoex) console.log(`📱 Gympulse: tentando pela Coexistência pra ${telefoneLimpo}.`);
             // Aluno frio (sem mensagem recebida nas últimas 24h) vai direto pro
             // Template, pulando o texto livre — pra esse público a Meta pode
             // aceitar o texto livre na hora e recusar a entrega de verdade só
@@ -11690,6 +11712,7 @@ app.get('/api/disparo-roteamento', async (req, res) => {
         const linhas = await db.all('SELECT * FROM disparo_roteamento');
         const mapa = {};
         linhas.forEach(l => { mapa[l.campanha_chave] = l.numeros_ids.split(',').filter(Boolean).map(Number); });
+        if (!mapa.gympulse) mapa.gympulse = await idsRoteamentoGympulse();
         res.json(mapa);
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -11707,6 +11730,11 @@ app.put('/api/disparo-roteamento/:campanha_chave', async (req, res) => {
                  ON CONFLICT(campanha_chave) DO UPDATE SET numeros_ids = excluded.numeros_ids`,
                 [req.params.campanha_chave, ids.join(',')]
             );
+        }
+        // Gympulse: mantém a chave antiga em sincronia — sem isso, desmarcar tudo
+        // apagaria a linha e idsRoteamentoGympulse voltaria a herdar "API ligada".
+        if (req.params.campanha_chave === 'gympulse') {
+            await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', ['gympulse_usa_whatsapp_cloud', ids.length ? 'true' : 'false']);
         }
         // Marcou Coexistência: já providencia os templates na WABA do número em CoEx (em segundo plano).
         if (ids.map(Number).includes(ROTEAMENTO_COEX_ID)) replicarTemplatesDasAutomacoesParaCoex();
