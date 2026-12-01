@@ -3610,7 +3610,7 @@ function aplicarAlertaGastos(status, preencherCampos = false) {
         if (s.erro) return `<span style="color:var(--red)">${ROTULO_PERIODO_ALERTA[p]}: erro ao consultar (${String(s.erro).replace(/</g, '&lt;')})</span>`;
         const pct = Math.round((s.gasto / s.limite) * 100);
         const cor = s.atingido ? '#ff2d55' : (pct >= 80 ? 'var(--amber)' : 'var(--green)');
-        return `<span>${ROTULO_PERIODO_ALERTA[p]}: <strong style="color:${cor}">${formatarMoedaAlerta(s.gasto, status.moeda)}</strong> de ${formatarMoedaAlerta(s.limite, status.moeda)} (${pct}%)${s.atingido ? ' <strong style="color:#ff2d55">🚨 LIMITE ATINGIDO</strong>' : ''}</span>`;
+        return `<span>${ROTULO_PERIODO_ALERTA[p]}: <strong style="color:${cor}">${formatarMoedaAlerta(s.gasto, status.moeda)}</strong> de ${formatarMoedaAlerta(s.limite, status.moeda)} (${pct}%)${s.atingido ? (p === 'dia' ? ' <strong style="color:#ff2d55">🚨 LIMITE ATINGIDO</strong>' : ' <strong style="color:var(--amber)">limite atingido</strong>') : ''}</span>`;
     }).join('');
 }
 
@@ -3631,7 +3631,7 @@ btnAlertaGastosSalvar?.addEventListener('click', async () => {
         const status = await res.json();
         if (!res.ok) throw new Error(status.error || 'Falha ao salvar');
         aplicarAlertaGastos(status, true);
-        showToast('Alerta de Gastos', status.estourado ? 'Limites salvos — já tem limite atingido!' : 'Limites salvos.', status.estourado ? 'error' : 'success', 4000);
+        showToast('Alerta de Gastos', status.estourado ? 'Limites salvos — o limite diário já foi atingido!' : 'Limites salvos.', status.estourado ? 'error' : 'success', 4000);
     } catch (e) {
         showToast('Erro', 'Não foi possível salvar os limites.', 'error');
     } finally {

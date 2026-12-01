@@ -11627,7 +11627,9 @@ app.get('/api/custos-envio', async (req, res) => {
 // Limite na moeda da conta da API Oficial (a Meta cobra nela). Gasto do
 // período = total da conta (pricing_analytics); se essa consulta falhar, a
 // soma por modelo. Coexistência entra só se for na mesma moeda. Estourou
-// qualquer limite → o item "Painel de Controle" do menu pisca em vermelho.
+// o limite DIÁRIO → o item "Painel de Controle" do menu pisca em vermelho
+// (pedido do usuário, 01/12: só o diário acende o alerta; semanal e mensal
+// ficam no card só como acompanhamento).
 const PERIODOS_ALERTA_GASTO = ['dia', 'semana', 'mes'];
 
 async function obterLimitesGasto() {
@@ -11660,7 +11662,7 @@ async function statusAlertaGastos() {
             const gasto = gastoDoPeriodo(dados);
             const atingido = gasto >= limites[p];
             periodos[p] = { limite: limites[p], gasto, atingido, fonte: dados.total_conta ? 'conta' : 'modelos' };
-            estourado = estourado || atingido;
+            if (p === 'dia') estourado = atingido;
         } catch (e) {
             periodos[p] = { limite: limites[p], erro: e.message };
         }
