@@ -3262,7 +3262,7 @@ function formatarCustoEnvio(valor) {
 function celulaCustoEnvio(tipo, id) {
     const estilo = 'margin-left:auto;min-width:130px;text-align:right;font-size:.8rem;white-space:nowrap';
     if (custosEnvioCarregando && !custosEnvioDados) return `<span style="${estilo};color:var(--text-3)">…</span>`;
-    const v = custosEnvioDados?.[tipo]?.[id];
+    const v = tipo === 'gympulse' ? custosEnvioDados?.gympulse : custosEnvioDados?.[tipo]?.[id];
     if (!v) return `<span style="${estilo};color:var(--text-3)">—</span>`;
     const cor = v.custo > 0 ? 'var(--amber)' : 'var(--text-3)';
     return `<span style="${estilo}" title="${v.enviados} envio(s) por modelo no período"><strong style="color:${cor}">${formatarCustoEnvio(v.custo)}</strong> <span style="color:var(--text-3);font-size:.72rem">· ${v.enviados} env.</span></span>`;
@@ -3275,12 +3275,22 @@ function renderCustosEnvioResumo() {
         b.style.color = ativo ? '#06210f' : '';
         b.style.fontWeight = ativo ? '700' : '';
     });
+    const celulaGympulse = document.getElementById('custo-gympulse-celula');
+    if (celulaGympulse) celulaGympulse.innerHTML = custosEnvioDados?.gympulse ? celulaCustoEnvio('gympulse', null) : '';
     if (!custosEnvioResumo) return;
     if (custosEnvioCarregando) { custosEnvioResumo.textContent = 'Consultando a Meta…'; return; }
     if (!custosEnvioDados) { custosEnvioResumo.textContent = ''; return; }
     const rotulo = { dia: 'hoje', semana: 'últimos 7 dias', mes: 'últimos 30 dias' }[custosEnvioDados.periodo] || '';
     const erros = custosEnvioDados.erros || [];
-    let html = `Total ${rotulo}: <strong style="color:var(--amber)">${formatarCustoEnvio(custosEnvioDados.total)}</strong> <span title="Valor que a Meta informa por modelo (dias em UTC). Texto livre dentro das 24h não é cobrado.">(custo real da Meta)</span>`;
+    let html = `Total ${rotulo}: <strong style="color:var(--amber)">${formatarCustoEnvio(custosEnvioDados.total)}</strong> <span title="Valor que a Meta informa por modelo (dias em UTC). Texto livre dentro das 24h não é cobrado.">(custo real da Meta, API Oficial)</span>`;
+    const coex = custosEnvioDados.coexistencia;
+    if (coex) {
+        let valorCoex;
+        try { valorCoex = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: coex.moeda || custosEnvioDados.moeda || 'BRL' }).format(coex.custo || 0); }
+        catch (_) { valorCoex = (coex.custo || 0).toFixed(2); }
+        html += `<div style="margin-top:.15rem">+ Coexistência (celular): <strong style="color:var(--amber)">${valorCoex}</strong> · ${coex.volume || 0} mensagens cobradas <span title="Conta do WhatsApp Business App: a Meta só informa o total do número, sem separar por modelo">(total, sem divisão por modelo)</span></div>`;
+    }
+    for (const aviso of custosEnvioDados.avisos || []) html += `<div style="margin-top:.15rem">ℹ️ ${String(aviso).replace(/</g, '&lt;')}</div>`;
     if (erros.length) {
         const nomes = { principal: 'API Oficial', coexistencia: 'Coexistência' };
         html += `<div style="color:var(--red);margin-top:.2rem">⚠️ Sem dados de ${erros.map(e => `${nomes[e.origem] || e.origem} (${String(e.erro).replace(/</g, '&lt;')})`).join('; ')}</div>`;

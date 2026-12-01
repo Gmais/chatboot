@@ -263,8 +263,10 @@ async function listarTemplatesWhatsappCloud({ accessToken, wabaId } = {}) {
 // Map(template_id → { custo, enviados, entregues }).
 async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { accessToken, wabaId } = {}) {
     const porTemplate = new Map();
+    porTemplate.amostra = null; // 1º ponto cru da Meta, pra diagnóstico (/api/custos-envio?debug=1)
     const somar = (p) => {
         if (!p?.template_id) return;
+        if (!porTemplate.amostra) porTemplate.amostra = p;
         const atual = porTemplate.get(String(p.template_id)) || { custo: 0, enviados: 0, entregues: 0 };
         atual.enviados += Number(p.sent) || 0;
         atual.entregues += Number(p.delivered) || 0;
@@ -305,6 +307,26 @@ async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { a
         } while (after);
     }
     return porTemplate;
+}
+
+// Custo TOTAL da WABA no período (pricing_analytics — por categoria, sem
+// divisão por Template). Usado pra conta em Coexistência, onde a Meta não
+// libera template_analytics ("can not be performed on SMB business type").
+// Devolve { custo, volume, amostra }.
+async function custoTotalWabaWhatsappCloud(inicioUnix, fimUnix, { accessToken, wabaId } = {}) {
+    const resultado = await graphRequest('GET', `${wabaId}`, {
+        accessToken,
+        params: { fields: `pricing_analytics.start(${inicioUnix}).end(${fimUnix}).granularity(DAILY).metric_types(["COST","VOLUME"])` },
+    });
+    let custo = 0, volume = 0, amostra = null;
+    for (const bloco of resultado?.pricing_analytics?.data || []) {
+        for (const p of bloco.data_points || []) {
+            if (!amostra) amostra = p;
+            custo += Number(p.cost) || 0;
+            volume += Number(p.volume) || 0;
+        }
+    }
+    return { custo, volume, amostra };
 }
 
 // Moeda da conta de cobrança da WABA (ex: "BRL", "USD") — o custo vem nela.
@@ -438,6 +460,7 @@ module.exports = {
     criarTemplateWhatsappCloud,
     listarTemplatesWhatsappCloud,
     custoTemplatesWhatsappCloud,
+    custoTotalWabaWhatsappCloud,
     moedaWabaWhatsappCloud,
     ativarEstatisticasTemplatesWhatsappCloud,
     copiarTemplateParaWabaWhatsappCloud,
