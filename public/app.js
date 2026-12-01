@@ -3265,7 +3265,10 @@ function celulaCustoEnvio(tipo, id) {
     const v = tipo === 'gympulse' ? custosEnvioDados?.gympulse : custosEnvioDados?.[tipo]?.[id];
     if (!v) return `<span style="${estilo};color:var(--text-3)">—</span>`;
     const cor = v.custo > 0 ? 'var(--amber)' : 'var(--text-3)';
-    return `<span style="${estilo}" title="${v.enviados} envio(s) por modelo no período"><strong style="color:${cor}">${formatarCustoEnvio(v.custo)}</strong> <span style="color:var(--text-3);font-size:.72rem">· ${v.enviados} env.</span></span>`;
+    // A Meta só conta envios a partir da ativação das estatísticas (o custo vem
+    // de antes) — com 0 envios e custo > 0 o "0 env." confundiria, então some.
+    const envios = v.enviados > 0 ? ` <span style="color:var(--text-3);font-size:.72rem">· ${v.enviados} env.</span>` : '';
+    return `<span style="${estilo}" title="Custo real informado pela Meta no período${v.enviados > 0 ? ` · ${v.enviados} envio(s)` : ''}"><strong style="color:${cor}">${formatarCustoEnvio(v.custo)}</strong>${envios}</span>`;
 }
 
 function renderCustosEnvioResumo() {

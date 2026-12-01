@@ -11486,7 +11486,7 @@ async function wabasParaCusto() {
     return { accessToken: principal.accessToken, wabas };
 }
 
-async function calcularCustosEnvio(periodo) {
+async function calcularCustosEnvio(periodo, debug = false) {
     const dias = DIAS_POR_PERIODO_CUSTO[periodo];
     const hojeUtc = new Date(); hojeUtc.setUTCHours(0, 0, 0, 0);
     const inicioUnix = Math.floor(hojeUtc.getTime() / 1000) - (dias - 1) * 86400;
@@ -11512,6 +11512,8 @@ async function calcularCustosEnvio(periodo) {
             const nomePorId = new Map(templates.map(t => [String(t.id), t.name]));
             const porId = await custoTemplatesWhatsappCloud([...nomePorId.keys()], inicioUnix, fimUnix, { accessToken, wabaId });
             amostras[origem] = porId.amostra;
+            // Conferência (só no ?debug=1): total da WABA pelo pricing_analytics, independente do por-modelo.
+            if (debug) amostras[`${origem}_total`] = await custoTotalWabaWhatsappCloud(inicioUnix, fimUnix, { accessToken, wabaId }).catch(e => ({ erro: e.message }));
             for (const [id, v] of porId) {
                 const nome = nomePorId.get(id);
                 if (!nome) continue;
@@ -11575,7 +11577,7 @@ app.get('/api/custos-envio', async (req, res) => {
     try {
         const cache = custosEnvioCache.get(periodo);
         if (cache && Date.now() - cache.em < CUSTOS_ENVIO_CACHE_MS && req.query.atualizar !== '1') return res.json(cache.dados);
-        const { amostras, ...dados } = await calcularCustosEnvio(periodo);
+        const { amostras, ...dados } = await calcularCustosEnvio(periodo, req.query.debug === '1');
         // Só guarda em cache quando veio pelo menos uma WABA sem erro.
         if (dados.erros.length < (await wabasParaCusto()).wabas.length) custosEnvioCache.set(periodo, { em: Date.now(), dados });
         res.json(req.query.debug === '1' ? { ...dados, amostras } : dados);
