@@ -3346,9 +3346,6 @@ custosEnvioResumo?.addEventListener('click', async (e) => {
 // ---- Contador de mensagens enviadas por Automação (coluna do Roteamento) ----
 // /api/automacoes-envios: quantas mensagens cada automação enviou, por período
 // (Dia / Semana / Mês) e por canal (API Oficial, Coexistência ou as duas).
-const contadorEnviosPeriodoBtns = document.getElementById('contador-envios-periodo');
-const contadorEnviosCanalBtns = document.getElementById('contador-envios-canal');
-const contadorEnviosTotal = document.getElementById('contador-envios-total');
 let contadorEnviosPeriodo = 'semana';
 let contadorEnviosCanal = 'ambas';
 let contadorEnviosDados = null; // null = ainda consultando
@@ -3379,22 +3376,41 @@ function estiloBotaoAtivo(b, ativo) {
     b.style.fontWeight = ativo ? '700' : '';
 }
 
+// Cabeçalho com os filtros (período e canal) — um por lista: automações e mensagens.
+function htmlCabecalhoContadorEnvios(grupo) {
+    const botoes = (itens, atributo) => itens.map(([valor, rotulo]) =>
+        `<button type="button" class="btn-secondary" data-${atributo}="${valor}" style="padding:.3rem .7rem;font-size:.75rem">${rotulo}</button>`).join('');
+    const titulo = grupo === 'mensagens' ? 'Mensagens enviadas (por mensagem)' : 'Mensagens enviadas (por automação)';
+    return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-bottom:.6rem">
+            <span style="font-size:.8rem;color:var(--text-2)" title="Conta o que saiu a partir do deploy desta versão (não tem histórico de antes)">📨 ${titulo}: <strong class="contador-total" data-grupo="${grupo}" style="color:var(--text-1)">…</strong></span>
+            <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+                <div class="contador-periodo-grupo" style="display:flex;gap:.3rem">${botoes([['dia', 'Dia'], ['semana', 'Semana'], ['mes', 'Mês']], 'periodo')}</div>
+                <div class="contador-canal-grupo" style="display:flex;gap:.3rem">${botoes([['api', 'API Oficial'], ['coex', 'Coexistência'], ['ambas', 'Ambas']], 'canal')}</div>
+            </div>
+        </div>`;
+}
+
+// Total do grupo: automações (chaves sem 'msg:') ou mensagens ('msg:<id>'), no canal escolhido.
+function totalContadorEnvios(grupo) {
+    return Object.entries(contadorEnviosDados?.dados || {})
+        .filter(([chave]) => (grupo === 'mensagens') === chave.startsWith('msg:'))
+        .reduce((s, [, d]) => s + (Number(d[contadorEnviosCanal]) || 0), 0);
+}
+
 function atualizarContadorEnviosNaTela() {
     document.querySelectorAll('.contador-envios-cel').forEach(el => { el.outerHTML = htmlContadorEnvios(el.dataset.contadorChave); });
-    contadorEnviosPeriodoBtns?.querySelectorAll('button').forEach(b => estiloBotaoAtivo(b, b.dataset.periodo === contadorEnviosPeriodo));
-    contadorEnviosCanalBtns?.querySelectorAll('button').forEach(b => estiloBotaoAtivo(b, b.dataset.canal === contadorEnviosCanal));
-    if (contadorEnviosTotal) {
-        if (!contadorEnviosDados) contadorEnviosTotal.textContent = '…';
-        else if (contadorEnviosDados.erro) contadorEnviosTotal.textContent = '—';
-        else {
-            const total = Object.values(contadorEnviosDados.dados || {}).reduce((s, d) => s + (Number(d[contadorEnviosCanal]) || 0), 0);
-            contadorEnviosTotal.textContent = total.toLocaleString('pt-BR');
-        }
-    }
+    document.querySelectorAll('.contador-periodo-grupo button').forEach(b => estiloBotaoAtivo(b, b.dataset.periodo === contadorEnviosPeriodo));
+    document.querySelectorAll('.contador-canal-grupo button').forEach(b => estiloBotaoAtivo(b, b.dataset.canal === contadorEnviosCanal));
+    document.querySelectorAll('.contador-total').forEach(el => {
+        if (!contadorEnviosDados) el.textContent = '…';
+        else if (contadorEnviosDados.erro) el.textContent = '—';
+        else el.textContent = totalContadorEnvios(el.dataset.grupo).toLocaleString('pt-BR');
+    });
 }
 
 async function loadContadorEnvios() {
-    if (!contadorEnviosPeriodoBtns) return;
+    if (!document.querySelector('.contador-periodo-grupo')) return;
     try {
         const res = await fetch(`/api/automacoes-envios?periodo=${contadorEnviosPeriodo}`);
         const dados = await res.json();
@@ -3407,20 +3423,27 @@ async function loadContadorEnvios() {
     atualizarContadorEnviosNaTela();
 }
 
-contadorEnviosPeriodoBtns?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-periodo]');
-    if (!btn || btn.dataset.periodo === contadorEnviosPeriodo) return;
-    contadorEnviosPeriodo = btn.dataset.periodo;
-    contadorEnviosDados = null;
-    atualizarContadorEnviosNaTela();
-    loadContadorEnvios();
+// Os dois cabeçalhos compartilham o mesmo estado: um clique em qualquer um vale pros dois.
+document.addEventListener('click', (e) => {
+    const btnPeriodo = e.target.closest('.contador-periodo-grupo button[data-periodo]');
+    if (btnPeriodo) {
+        if (btnPeriodo.dataset.periodo === contadorEnviosPeriodo) return;
+        contadorEnviosPeriodo = btnPeriodo.dataset.periodo;
+        contadorEnviosDados = null;
+        atualizarContadorEnviosNaTela();
+        loadContadorEnvios();
+        return;
+    }
+    const btnCanal = e.target.closest('.contador-canal-grupo button[data-canal]');
+    if (btnCanal && btnCanal.dataset.canal !== contadorEnviosCanal) {
+        contadorEnviosCanal = btnCanal.dataset.canal;
+        atualizarContadorEnviosNaTela();
+    }
 });
 
-contadorEnviosCanalBtns?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-canal]');
-    if (!btn || btn.dataset.canal === contadorEnviosCanal) return;
-    contadorEnviosCanal = btn.dataset.canal;
-    atualizarContadorEnviosNaTela();
+['automacoes', 'mensagens'].forEach(grupo => {
+    const el = document.getElementById(`contador-envios-cab-${grupo}`);
+    if (el) el.innerHTML = htmlCabecalhoContadorEnvios(grupo);
 });
 
 // É um monitor: recarrega sozinho a cada minuto (consulta pequena, só o contador).
@@ -3636,6 +3659,7 @@ function renderRoteamentoMensagensLista() {
                         WhatsApp Coexistência (celular)
                     </label>
                 </div>
+                ${htmlContadorEnvios(chave)}
                 ${celulaCustoEnvio('mensagens', m.id)}
             </div>
         `;

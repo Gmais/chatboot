@@ -238,25 +238,12 @@
                 </div>
                 <div id="custos-envio-resumo" style="font-size:.75rem;color:var(--text-3);text-align:right;margin-bottom:.5rem"></div>
                 <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Escolha quais números de envio mandam as mensagens de cada Automação — a lista abaixo é a mesma de "Automação", atualiza sozinha quando você cria uma nova. Nenhum marcado = manda pelo número Principal. 1 marcado = tenta esse número primeiro (se falhar, cai pro Principal). 2+ marcados = revezam só entre eles.</p>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-bottom:.6rem">
-                    <span style="font-size:.8rem;color:var(--text-2)" title="Conta o que as automações enviaram a partir do deploy desta versão (não tem histórico de antes)">📨 Mensagens enviadas: <strong id="contador-envios-total" style="color:var(--text-1)">…</strong></span>
-                    <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
-                        <div id="contador-envios-periodo" style="display:flex;gap:.3rem">
-                            <button type="button" class="btn-secondary" data-periodo="dia" style="padding:.3rem .7rem;font-size:.75rem">Dia</button>
-                            <button type="button" class="btn-secondary" data-periodo="semana" style="padding:.3rem .7rem;font-size:.75rem">Semana</button>
-                            <button type="button" class="btn-secondary" data-periodo="mes" style="padding:.3rem .7rem;font-size:.75rem">Mês</button>
-                        </div>
-                        <div id="contador-envios-canal" style="display:flex;gap:.3rem">
-                            <button type="button" class="btn-secondary" data-canal="api" style="padding:.3rem .7rem;font-size:.75rem">API Oficial</button>
-                            <button type="button" class="btn-secondary" data-canal="coex" style="padding:.3rem .7rem;font-size:.75rem">Coexistência</button>
-                            <button type="button" class="btn-secondary" data-canal="ambas" style="padding:.3rem .7rem;font-size:.75rem">Ambas</button>
-                        </div>
-                    </div>
-                </div>
+                <div id="contador-envios-cab-automacoes"></div>
                 <div id="disparo-roteamento-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
 
                 <h4 style="margin-top:1.4rem;padding-top:1rem;border-top:1px solid rgba(255,255,255,0.05);margin-bottom:.3rem;font-size:.9rem;color:var(--text-1)">💬 Mensagens Personalizadas</h4>
                 <p style="color:var(--text-3);font-size:.8rem;margin-bottom:.8rem">Por qual número sai cada Mensagem Personalizada no <strong>Disparo</strong> e no menu <strong>"/" do Bate Papo</strong>. No Bate Papo, só vale pra contato fora da janela de 24h: a mensagem sai como o modelo aprovado pela Meta (texto livre não chega pra esse contato). Coexistência marcada = tenta o celular primeiro e, se falhar, a API Oficial. Nenhum marcado = comportamento de sempre.</p>
+                <div id="contador-envios-cab-mensagens"></div>
                 <div id="roteamento-mensagens-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
 
             </div>

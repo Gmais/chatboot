@@ -1986,9 +1986,17 @@ async function registrarMensagemEnviada(telefone, texto, nome, msgId = null, man
 
 // Conta 1 envio de automação no canal que saiu ('api' | 'coex' | 'principal').
 // Nunca derruba o envio: se o insert falhar, só registra no log.
-async function registrarEnvioAutomacao(chave, canal) {
+async function contarEnvio(chave, canal) {
     try { await db.run('INSERT INTO automacao_envios (chave, canal) VALUES (?, ?)', [String(chave), canal]); }
     catch (e) { console.error('Erro ao contar envio da automação:', e.message); }
+}
+
+// Canal de um envio pela API Oficial: 'coex' se o phone_number_id é o do celular em
+// Coexistência, senão 'api'. A rota do Bate Papo devolve a config sem o flag viaCoex.
+async function canalCloudDaConfig(config) {
+    if (config?.viaCoex) return 'coex';
+    const coex = await obterConfigCoex();
+    return coex.ativa && coex.phoneNumberId && config?.phoneNumberId === coex.phoneNumberId ? 'coex' : 'api';
 }
 
 async function registerLead(telefone, canal = 'whatsapp') {
@@ -2404,6 +2412,7 @@ async function enviarMensagemPersonalizadaComoTemplate(telefone, mensagemId, tex
             const headerImageUrl = (msgRow.media_path && await templateTemHeaderImagem(template.nome, config))
                 ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}${msgRow.media_path}` : null;
             const resultado = await enviarTemplateWhatsappCloud(telefone, template.nome, parametros, config, headerImageUrl);
+            await contarEnvio(chaveRoteamentoMensagem(mensagemId), await canalCloudDaConfig(config));
             await registrarMensagemEnviada(telefone, textoFinal, nome, resultado?.messages?.[0]?.id || null, true, 'text', null, 'whatsapp_cloud');
             console.log(`✅ Bate Papo: "${msgRow.nome}" enviada como template "${template.nome}" pra ${telefone} (fora da janela de 24h) via ${config.viaCoex ? 'Coexistência' : 'API Oficial'}.`);
             return true;
@@ -3085,7 +3094,7 @@ app.post('/api/gymfit/cobranca', async (req, res) => {
         const dadosJob = montarJobDisparo({ body: { numeros: telefone, mensagem: msg.texto, categoria: msg.categoria || 'inadimplentes', descricao: msg.nome, mensagemId: msg.id, delay_ms: 2000 } });
         const { listaNumeros, mensagem, delay_ms, delay_modo, delay_velocidade, categoria, mensagemId, descricaoFinal } = dadosJob;
         const { numerosPermitidosIds, templateWhatsapp, templateMediaPath } = await resolverRoteamentoETemplate(categoria, mensagemId);
-        const job = { listaNumeros, mensagem, mediaFile: null, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath };
+        const job = { listaNumeros, mensagem, mediaFile: null, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath, mensagemId };
         if (broadcastRunning) {
             filaDisparos.push(job);
             io.emit('broadcast_fila_atualizada', { tamanho: filaDisparos.length });
@@ -3218,7 +3227,7 @@ app.post('/api/gymfit/enviar-mensagem', async (req, res) => {
         const dadosJob = montarJobDisparo({ body: { numeros: telefone, mensagem: msg.texto, categoria: msg.categoria || '', descricao: msg.nome, mensagemId: msg.id, delay_ms: 2000 } });
         const { listaNumeros, mensagem, delay_ms, delay_modo, delay_velocidade, categoria, mensagemId, descricaoFinal } = dadosJob;
         const { numerosPermitidosIds, templateWhatsapp, templateMediaPath } = await resolverRoteamentoETemplate(categoria, mensagemId);
-        const job = { listaNumeros, mensagem, mediaFile: null, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath };
+        const job = { listaNumeros, mensagem, mediaFile: null, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath, mensagemId };
         if (broadcastRunning) {
             filaDisparos.push(job);
             io.emit('broadcast_fila_atualizada', { tamanho: filaDisparos.length });
@@ -3249,7 +3258,7 @@ app.post('/api/gymfit/enviar-texto', async (req, res) => {
         const dadosJob = montarJobDisparo({ body: { numeros: telefone, mensagem: texto, categoria: '', descricao: 'Contrato para assinar (GymFit)', delay_ms: 2000 } });
         const { listaNumeros, mensagem, delay_ms, delay_modo, delay_velocidade, categoria, mensagemId, descricaoFinal } = dadosJob;
         const { numerosPermitidosIds, templateWhatsapp, templateMediaPath } = await resolverRoteamentoETemplate(categoria, mensagemId);
-        const job = { listaNumeros, mensagem, mediaFile: null, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath };
+        const job = { listaNumeros, mensagem, mediaFile: null, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath, mensagemId };
         if (broadcastRunning) {
             filaDisparos.push(job);
             io.emit('broadcast_fila_atualizada', { tamanho: filaDisparos.length });
@@ -3725,7 +3734,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             if (!templateCandidato) return false;
             try {
                 const resultadoTemplate = await enviarTemplateWhatsappCloud(telefoneLimpo, templateCandidato.template, templateCandidato.parametros, configWhatsappCloud, templateCandidato.imagem || null);
-                await registrarEnvioAutomacao('gympulse', configWhatsappCloud.viaCoex ? 'coex' : 'api');
+                await contarEnvio('gympulse', configWhatsappCloud.viaCoex ? 'coex' : 'api');
                 const textoEnviado = (await textoEnviadoPeloTemplate(templateCandidato.template, templateCandidato.parametros, configWhatsappCloud)) || mensagem;
                 await registrarMensagemEnviada(telefoneLimpo, textoEnviado, nomeExibir, resultadoTemplate?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud');
                 console.log(`✅ Gympulse: entregue via template "${templateCandidato.template}" pra ${telefoneLimpo}.`);
@@ -3752,7 +3761,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             if (!enviadoPelaCloudApi) {
                 try {
                     const resultado = await enviarMensagemWhatsappCloud(telefoneLimpo, mensagem, configWhatsappCloud);
-                    await registrarEnvioAutomacao('gympulse', configWhatsappCloud.viaCoex ? 'coex' : 'api');
+                    await contarEnvio('gympulse', configWhatsappCloud.viaCoex ? 'coex' : 'api');
                     const wamid = resultado?.messages?.[0]?.id || null;
                     await registrarMensagemEnviada(telefoneLimpo, mensagem, nomeExibir, wamid, false, 'text', null, 'whatsapp_cloud');
                     enviadoPelaCloudApi = true;
@@ -3796,7 +3805,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             marcarMensagemComoDoSistema(null, telefoneLimpo, mensagem);
             const sentMsg = await sendMessageComRetryLid(client, chatId, mensagem, { waitUntilMsgSent: true });
             await registrarMensagemEnviada(telefoneLimpo, mensagem, nomeExibir, idSerializado(sentMsg));
-            await registrarEnvioAutomacao('gympulse', 'principal');
+            await contarEnvio('gympulse', 'principal');
         }
 
         res.json({ success: true });
@@ -5850,7 +5859,8 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                         const payloadsBotoes = (template.botoes_agenda_af && agendamentoAF)
                                             ? [`af:confirmar:${agendamentoAF.appointment_id}`, `af:remarcar:${agendamentoAF.appointment_id}`] : null;
                                         const resultadoTemplate = await enviarTemplateWhatsappCloud(numLimpo, template.nome, parametros, configWhatsappCloud, headerImageUrl, payloadsBotoes);
-                                        await registrarEnvioAutomacao(automacaoId, configWhatsappCloud.viaCoex ? 'coex' : 'api');
+                                        await contarEnvio(automacaoId, configWhatsappCloud.viaCoex ? 'coex' : 'api');
+                                        await contarEnvio(chaveRoteamentoMensagem(msg.id), configWhatsappCloud.viaCoex ? 'coex' : 'api');
                                         await registrarMensagemEnviada(numLimpo, texto, nome, resultadoTemplate?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
                                         if (configWhatsappCloud.viaCoex) await registrarRotaWhatsappCloud(numLimpo, configWhatsappCloud.phoneNumberId); // respostas/manual desse contato seguem pelo mesmo número
                                         sucesso = true;
@@ -5861,7 +5871,8 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                 } else {
                                     try {
                                         const resultado = await enviarMensagemWhatsappCloud(numLimpo, texto, configWhatsappCloud);
-                                        await registrarEnvioAutomacao(automacaoId, configWhatsappCloud.viaCoex ? 'coex' : 'api');
+                                        await contarEnvio(automacaoId, configWhatsappCloud.viaCoex ? 'coex' : 'api');
+                                        await contarEnvio(chaveRoteamentoMensagem(msg.id), configWhatsappCloud.viaCoex ? 'coex' : 'api');
                                         await registrarMensagemEnviada(numLimpo, texto, nome, resultado?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
                                         if (configWhatsappCloud.viaCoex) await registrarRotaWhatsappCloud(numLimpo, configWhatsappCloud.phoneNumberId);
                                         sucesso = true;
@@ -5902,7 +5913,8 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                     // "Cannot read properties of undefined"), sem tratar como falha.
                                     const tipoMedia = msg.media_tipo === 'file' ? 'document' : (msg.media_tipo || 'document');
                                     await registrarMensagemEnviada(numLimpo, texto || '[mídia]', nome, idSerializado(sent), false, tipoMedia, msg.media_path, 'whatsapp', true);
-                                    await registrarEnvioAutomacao(automacaoId, 'principal');
+                                    await contarEnvio(automacaoId, 'principal');
+                                    await contarEnvio(chaveRoteamentoMensagem(msg.id), 'principal');
                                     sucesso = true;
                                 } else {
                                     console.error(`Disparo automação #${automacaoId}: mídia não encontrada (${msg.media_path}) pra ${numLimpo}`);
@@ -5917,7 +5929,8 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                 marcarMensagemComoDoSistema(null, numLimpo, texto);
                                 const sent = await sendMessageComRetryLid(client, chatId, texto, { waitUntilMsgSent: true });
                                 await registrarMensagemEnviada(numLimpo, texto, nome, idSerializado(sent), false, 'text', null, 'whatsapp', true);
-                                await registrarEnvioAutomacao(automacaoId, 'principal');
+                                await contarEnvio(automacaoId, 'principal');
+                                    await contarEnvio(chaveRoteamentoMensagem(msg.id), 'principal');
                                 sucesso = true;
                             }
                         }
@@ -6106,7 +6119,8 @@ async function reenviarTodasAsFalhas() {
             aoSucesso: async () => {
                 await db.run('DELETE FROM contato_automacao_estado WHERE telefone = ? AND automacao_id = ?', [f.telefone, f.automacao_id]);
                 await db.run('UPDATE automacoes SET total_concluidos = total_concluidos + 1 WHERE id = ?', f.automacao_id);
-                await registrarEnvioAutomacao(f.automacao_id, usaApi ? 'api' : 'principal');
+                await contarEnvio(f.automacao_id, usaApi ? 'api' : 'principal');
+                await contarEnvio(chaveRoteamentoMensagem(msgRow.id), usaApi ? 'api' : 'principal');
             },
         };
         (usaApi ? itensApi : itensWeb).push(item);
@@ -6121,7 +6135,7 @@ async function reenviarTodasAsFalhas() {
         const msgRow = msgPorNomeCache.get(f.descricao);
         if (!msgRow) { resultado.pulados++; continue; }
         const usaApi = await campanhaUsaWhatsappCloud(msgRow.categoria);
-        const item = { telefone: f.telefone, msgRow, usaApi, aoSucesso: null };
+        const item = { telefone: f.telefone, msgRow, usaApi, aoSucesso: null, contarMensagemId: msgRow.id };
         (usaApi ? itensApi : itensWeb).push(item);
     }
 
@@ -6133,6 +6147,7 @@ async function reenviarTodasAsFalhas() {
     async function processarItem(item) {
         await reenviarMensagemParaTelefone(item.telefone, item.msgRow, item.usaApi);
         if (item.aoSucesso) await item.aoSucesso();
+        if (item.contarMensagemId) await contarEnvio(chaveRoteamentoMensagem(item.contarMensagemId), item.usaApi ? 'api' : 'principal');
     }
 
     await Promise.allSettled(itensApi.map(item =>
@@ -7322,6 +7337,7 @@ app.post('/api/conversas/:telefone/enviar', async (req, res) => {
                 });
             }
             const resultado = await enviarMensagemWhatsappCloud(telefone, textoFinal, envio.configCloud);
+            if (mensagemId) await contarEnvio(chaveRoteamentoMensagem(mensagemId), await canalCloudDaConfig(envio.configCloud));
             await registrarMensagemEnviada(telefone, textoFinal, nome, resultado?.messages?.[0]?.id || null, true, 'text', null, 'whatsapp_cloud');
             // Nova conversa pela Coexistência: as próximas respostas manuais
             // também saem pelo celular (mesma rota que o webhook grava quando
@@ -7342,6 +7358,7 @@ app.post('/api/conversas/:telefone/enviar', async (req, res) => {
         marcarMensagemComoDoSistema(null, telefone, textoFinal);
         const sentMsg = await sendMessageComRetryLid(client, chatId, textoFinal, { waitUntilMsgSent: true });
         await registrarMensagemEnviada(telefone, textoFinal, nome, idSerializado(sentMsg), true, 'text', null, canalContato);
+        if (mensagemId) await contarEnvio(chaveRoteamentoMensagem(mensagemId), 'principal');
         res.json({ success: true });
     } catch (err) {
         console.error('Erro envio manual:', err.message, '| stack:', err.stack);
@@ -7781,7 +7798,7 @@ app.get('/api/broadcast/historico', async (req, res) => {
 let filaDisparos = [];
 
 function iniciarBroadcast(job) {
-    const { listaNumeros, mensagem, mediaFile, delay_ms, delay_modo, delay_velocidade, descricao, templateWhatsapp, templateMediaPath } = job;
+    const { listaNumeros, mensagem, mediaFile, delay_ms, delay_modo, delay_velocidade, descricao, templateWhatsapp, templateMediaPath, mensagemId } = job;
 
     // Modo fixo: mesmo intervalo sempre. Modo aleatório: um valor novo dentro
     // da faixa escolhida a cada mensagem — menos previsível, reduz risco de bloqueio.
@@ -7876,6 +7893,7 @@ function iniciarBroadcast(job) {
                         // estatísticas), só não emite nem lista até salvarNaConversa
                         // revelar (ver revelarHistoricoOculto, chamado na resposta 'in').
                         await registrarMensagemEnviada(numeroCompleto, textoPersonalizado, nomeContato, resultadoCloud?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
+                        if (mensagemId) await contarEnvio(chaveRoteamentoMensagem(mensagemId), await canalCloudDaConfig(configEnvio));
                         enviadoPelaCloudApi = true;
                         if (iConfig > 0) nomeEnvioReal = 'WhatsApp Business API (reserva da Coexistência)';
                     } catch (e) {
@@ -7900,6 +7918,7 @@ function iniciarBroadcast(job) {
                     // "reenviar" sem perceber que já tinha saído de verdade.
                     const sentTexto = await sendMessageComRetryLid(clienteFallback, chatId, textoPersonalizado, { waitUntilMsgSent: true });
                     await registrarMensagemEnviada(numeroCompleto, textoPersonalizado, nomeContato, idSerializado(sentTexto), false, 'text', null, 'whatsapp', true);
+                    if (mensagemId) await contarEnvio(chaveRoteamentoMensagem(mensagemId), 'principal');
 
                     if (mediaFile) {
                         const media = MessageMedia.fromFilePath(mediaFile.path);
@@ -8011,7 +8030,7 @@ app.post('/api/broadcast/start', upload.single('media'), async (req, res) => {
     const { numerosPermitidosIds, templateWhatsapp, templateMediaPath } = await resolverRoteamentoETemplate(categoria, mensagemId);
 
     const mediaFile = req.file ? { path: req.file.path, mimetype: req.file.mimetype, filename: req.file.originalname } : null;
-    const job = { listaNumeros, mensagem, mediaFile, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath };
+    const job = { listaNumeros, mensagem, mediaFile, delay_ms, delay_modo, delay_velocidade, numerosPermitidosIds, descricao: descricaoFinal, templateWhatsapp, templateMediaPath, mensagemId };
 
     if (broadcastRunning) {
         filaDisparos.push(job);
