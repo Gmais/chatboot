@@ -210,10 +210,26 @@
                 <h3 style="margin-bottom:.3rem">🔀 Roteamento por Automação</h3>
                 <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Escolha quais números de envio mandam as mensagens de cada Automação — a lista abaixo é a mesma de "Automação", atualiza sozinha quando você cria uma nova. Nenhum marcado = manda pelo número Principal. 1 marcado = tenta esse número primeiro (se falhar, cai pro Principal). 2+ marcados = revezam só entre eles.</p>
                 <div id="disparo-roteamento-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
+
+                <h4 style="margin-top:1.4rem;padding-top:1rem;border-top:1px solid rgba(255,255,255,0.05);margin-bottom:.3rem;font-size:.9rem;color:var(--text-1)">💬 Mensagens Personalizadas</h4>
+                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:.8rem">Por qual número sai cada Mensagem Personalizada no <strong>Disparo</strong> e no menu <strong>"/" do Bate Papo</strong>. No Bate Papo, só vale pra contato fora da janela de 24h: a mensagem sai como o modelo aprovado pela Meta (texto livre não chega pra esse contato). Coexistência marcada = tenta o celular primeiro e, se falhar, a API Oficial. Nenhum marcado = comportamento de sempre.</p>
+                <div id="roteamento-mensagens-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
+
                 <label style="display:flex;align-items:center;gap:.5rem;margin-top:1rem;padding-top:1rem;border-top:1px solid rgba(255,255,255,0.05);cursor:pointer">
                     <input type="checkbox" id="gympulse-usa-whatsapp-cloud" checked style="accent-color:var(--green);width:16px;height:16px">
                     <span style="font-size:.82rem;color:var(--text-2)">🏋️ Gympulse (resumo de treino diário/semanal) também tenta a WhatsApp Business API primeiro — desmarque pra mandar sempre direto pelo número principal (útil enquanto o template de mensagem não está aprovado na Meta)</span>
                 </label>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:1rem;padding-top:1rem;border-top:1px solid rgba(255,255,255,0.05)">
+                    <div>
+                        <div style="font-size:.88rem;color:var(--text-1);font-weight:600">🏋️ Mensagens do Gympulse</div>
+                        <div style="font-size:.75rem;color:var(--text-3)">Resumo de treino, ranking e mensagens de engajamento. Desligado = o BotPro recebe do Gympulse e não envia nada pros alunos.</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:.6rem">
+                        <span id="gympulse-ativa-rotulo" style="color:var(--text-2);font-size:.82rem;font-weight:600">…</span>
+                        <button type="button" class="toggle-btn off" id="btn-gympulse-ativa" title="Liga/desliga as mensagens do Gympulse pros alunos" aria-label="Ligar ou desligar as mensagens do Gympulse"></button>
+                    </div>
+                </div>
             </div>
 
             <!-- Estatísticas -->

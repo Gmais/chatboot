@@ -2317,7 +2317,13 @@ async function automacaoUsaWhatsappCloud(automacaoId) {
 async function configsEnvioCloudDaAutomacao(automacaoId) {
     const regra = await db.get('SELECT numeros_ids FROM disparo_roteamento WHERE campanha_chave = ?', String(automacaoId));
     if (!regra?.numeros_ids) return [];
-    const ids = regra.numeros_ids.split(',').filter(Boolean).map(Number);
+    return configsEnvioCloudPorIds(regra.numeros_ids.split(',').filter(Boolean).map(Number));
+}
+
+// Mesma regra de configsEnvioCloudDaAutomacao, a partir da lista de ids já lida
+// (usada também pelo roteamento por Mensagem Personalizada).
+async function configsEnvioCloudPorIds(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return [];
     const rowCloudApi = await db.get("SELECT id FROM disparo_numeros WHERE tipo = 'cloud_api' AND ativo = 1 LIMIT 1");
     const usaApi = !!rowCloudApi && ids.includes(rowCloudApi.id);
     const usaCoex = ids.includes(ROTEAMENTO_COEX_ID);
@@ -2330,6 +2336,52 @@ async function configsEnvioCloudDaAutomacao(automacaoId) {
     }
     if ((usaApi || usaCoex) && rowCloudApi) configs.push({ ...principal, viaCoex: false });
     return configs;
+}
+
+// Roteamento por Mensagem Personalizada (lista "Mensagens Personalizadas" na
+// tela Painel de Controle): mesma tabela disparo_roteamento, chave "msg:<id>".
+// Vale pro Disparo manual (tem prioridade sobre a regra antiga por categoria)
+// e pro menu "/" do Bate Papo ao Vivo (contato fora da janela de 24h).
+function chaveRoteamentoMensagem(mensagemId) {
+    return `msg:${Number(mensagemId)}`;
+}
+
+async function idsRoteamentoDaMensagem(mensagemId) {
+    if (!mensagemId) return null;
+    const regra = await db.get('SELECT numeros_ids FROM disparo_roteamento WHERE campanha_chave = ?', chaveRoteamentoMensagem(mensagemId));
+    const ids = (regra?.numeros_ids || '').split(',').filter(Boolean).map(Number);
+    return ids.length ? ids : null;
+}
+
+// Bate Papo: mensagem escolhida no menu "/" (sem edição) pra contato FORA da
+// janela de 24h. Texto livre aí sempre volta "Re-engagement message" (caso
+// real, 30/11: "Agendamento+MQV" pro Gerson falhou 2x pelo painel) — se a
+// mensagem tem Template aprovado e está marcada pra API/Coexistência, manda
+// o Template pelo número marcado (Coexistência primeiro, API Oficial de
+// reserva). Devolve false quando não se aplica ou tudo falhou — aí quem
+// chama segue com o texto livre de sempre.
+async function enviarMensagemPersonalizadaComoTemplate(telefone, mensagemId, textoFinal, nome) {
+    const msgRow = await db.get('SELECT nome, template_whatsapp, media_path FROM mensagens_personalizadas WHERE id = ?', Number(mensagemId));
+    let template = null;
+    try { template = JSON.parse(msgRow?.template_whatsapp || 'null'); } catch (_) { }
+    if (!template?.nome) return false;
+    const configs = await configsEnvioCloudPorIds(await idsRoteamentoDaMensagem(mensagemId));
+    if (configs.length === 0) return false;
+    const parametros = [];
+    for (const chave of template.variaveis || []) parametros.push(await resolverValorPlaceholder(chave, telefone));
+    for (const config of configs) {
+        try {
+            const headerImageUrl = (msgRow.media_path && await templateTemHeaderImagem(template.nome, config))
+                ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}${msgRow.media_path}` : null;
+            const resultado = await enviarTemplateWhatsappCloud(telefone, template.nome, parametros, config, headerImageUrl);
+            await registrarMensagemEnviada(telefone, textoFinal, nome, resultado?.messages?.[0]?.id || null, true, 'text', null, 'whatsapp_cloud');
+            console.log(`✅ Bate Papo: "${msgRow.nome}" enviada como template "${template.nome}" pra ${telefone} (fora da janela de 24h) via ${config.viaCoex ? 'Coexistência' : 'API Oficial'}.`);
+            return true;
+        } catch (e) {
+            console.log(`ℹ️ Bate Papo: template "${template.nome}" falhou via ${config.viaCoex ? 'Coexistência' : 'API Oficial'} pra ${telefone} (${e.message}).`);
+        }
+    }
+    return false;
 }
 
 // O Template já está APROVADO na WABA do número em Coexistência? (cache curto — a lista quase não muda).
@@ -2359,13 +2411,20 @@ async function replicarTemplatesDasAutomacoesParaCoex() {
         const wabaCoex = (await db.get("SELECT valor FROM configuracoes WHERE chave = 'whatsapp_coex_waba_id'"))?.valor;
         if (!principal.accessToken || !principal.wabaId || !wabaCoex || wabaCoex === principal.wabaId) return;
         const regras = await db.all('SELECT campanha_chave, numeros_ids FROM disparo_roteamento');
-        const automacoes = regras.filter(r => /^\d+$/.test(r.campanha_chave) && r.numeros_ids.split(',').map(Number).includes(ROTEAMENTO_COEX_ID));
-        if (automacoes.length === 0) return;
+        const marcadaCoex = r => r.numeros_ids.split(',').map(Number).includes(ROTEAMENTO_COEX_ID);
+        const automacoes = regras.filter(r => /^\d+$/.test(r.campanha_chave) && marcadaCoex(r));
+        // Mensagens Personalizadas marcadas pra Coexistência (chave "msg:<id>") também.
+        const mensagensMarcadas = regras.filter(r => /^msg:\d+$/.test(r.campanha_chave) && marcadaCoex(r));
+        if (automacoes.length === 0 && mensagensMarcadas.length === 0) return;
         const nomes = new Set();
         for (const r of automacoes) {
             for (const msg of await poolMensagensDaAutomacao(Number(r.campanha_chave))) {
                 try { const t = JSON.parse(msg.template_whatsapp || 'null'); if (t?.nome) nomes.add(t.nome); } catch (_) { }
             }
+        }
+        for (const r of mensagensMarcadas) {
+            const msg = await db.get('SELECT template_whatsapp FROM mensagens_personalizadas WHERE id = ?', Number(r.campanha_chave.slice(4)));
+            try { const t = JSON.parse(msg?.template_whatsapp || 'null'); if (t?.nome) nomes.add(t.nome); } catch (_) { }
         }
         if (nomes.size === 0) return;
         const daPrincipal = new Map((await listarTemplatesWhatsappCloud(principal)).map(t => [t.name, t]));
@@ -2479,6 +2538,10 @@ async function tentarRetryTemplateGympulse(wamid) {
         return;
     }
     gympulseRetryTemplatePorWamid.delete(wamid);
+    if (!(await gympulseMensagensAtivas())) {
+        console.log(`⏸️ [Gympulse] Retry via template cancelado pra ${retry.telefone} — mensagens do Gympulse desligadas no Painel.`);
+        return;
+    }
     console.log(`🔁 [Gympulse] Disparando retry via template "${retry.template}" pra ${retry.telefone} (wamid original=${wamid}).`);
     try {
         const config = await obterConfigWhatsappCloud();
@@ -3445,6 +3508,24 @@ app.put('/api/gympulse/config', async (req, res) => {
     res.json({ success: true, webhook_key: novaChave });
 });
 
+// Liga/desliga geral das mensagens do Gympulse (botão no Painel de Controle) —
+// ligado por padrão: ausência da chave = ligado, como sempre funcionou.
+async function gympulseMensagensAtivas() {
+    const row = await db.get("SELECT valor FROM configuracoes WHERE chave = 'gympulse_mensagens_ativas'");
+    return row?.valor !== '0';
+}
+
+app.get('/api/gympulse/ativa', async (req, res) => {
+    res.json({ ativa: await gympulseMensagensAtivas() });
+});
+
+app.put('/api/gympulse/ativa', async (req, res) => {
+    const ativa = !!req.body?.ativa;
+    await db.run("INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('gympulse_mensagens_ativas', ?)", ativa ? '1' : '0');
+    console.log(`🏋️ Mensagens do Gympulse ${ativa ? 'LIGADAS' : 'DESLIGADAS'} pelo Painel de Controle.`);
+    res.json({ ativa });
+});
+
 // "Dentro da janela de 24h" = teve pelo menos uma mensagem RECEBIDA (direcao
 // 'in') nas últimas 24h — é a mesma regra que a Meta usa pra decidir se
 // aceita texto livre ou exige Template aprovado. Usado pelo webhook do
@@ -3472,6 +3553,12 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
         const tokenRecebido = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
         if (!webhookKey || tokenRecebido !== webhookKey) {
             return res.status(401).json({ error: 'Não autorizado.' });
+        }
+        // Botão "Mensagens do Gympulse" no Painel de Controle desligado: recebe
+        // e não envia nada. Responde 200 pro Gympulse não ficar reenviando.
+        if (!(await gympulseMensagensAtivas())) {
+            console.log(`⏸️ Gympulse: mensagens desligadas no Painel — nada enviado (matrícula ${req.body?.matricula || '?'}, period=${req.body?.period || '?'}).`);
+            return res.json({ success: true, ignorado: true, motivo: 'Mensagens do Gympulse desligadas no BotPro.' });
         }
 
         const { matricula, studentName, totalCalories, totalPoints, totalDurationMin, zoneData, message, period, vars, imageUrl } = req.body || {};
@@ -7148,6 +7235,14 @@ app.post('/api/conversas/:telefone/enviar', async (req, res) => {
             return res.json({ success: true });
         }
         if (envio.configCloud) {
+            // Veio do menu "/" sem edição (o painel só manda mensagemId nesse
+            // caso) e o contato está fora da janela de 24h: tenta o Template
+            // pelo número marcado em "Mensagens Personalizadas" no Painel.
+            const mensagemId = Number(req.body?.mensagemId) || null;
+            if (mensagemId && !(await contatoRespondeuNasUltimas24h(telefone))
+                && await enviarMensagemPersonalizadaComoTemplate(telefone, mensagemId, textoFinal, nome)) {
+                return res.json({ success: true, template: true });
+            }
             const resultado = await enviarMensagemWhatsappCloud(telefone, textoFinal, envio.configCloud);
             await registrarMensagemEnviada(telefone, textoFinal, nome, resultado?.messages?.[0]?.id || null, true, 'text', null, 'whatsapp_cloud');
             return res.json({ success: true });
@@ -7664,7 +7759,11 @@ function iniciarBroadcast(job) {
                 // vão pela API Oficial, mas se falhar vão pelo número principal").
                 let nomeEnvioReal = entryEnvio.nome;
                 let enviadoPelaCloudApi = false;
-                if (entryEnvio.tipo === 'cloud_api') {
+                // Coexistência tem a API Oficial de reserva (configsReserva) —
+                // só cai pro Principal depois de todas falharem.
+                const configsTentativa = entryEnvio.tipo === 'cloud_api' ? [entryEnvio.config, ...(entryEnvio.configsReserva || [])] : [];
+                for (let iConfig = 0; iConfig < configsTentativa.length && !enviadoPelaCloudApi; iConfig++) {
+                    const configEnvio = configsTentativa[iConfig];
                     try {
                         if (mediaFile) throw new Error('Mídia não é suportada via WhatsApp Business API nessa 1ª versão.');
                         let resultadoCloud;
@@ -7682,11 +7781,11 @@ function iniciarBroadcast(job) {
                             for (const v of templateWhatsapp.variaveis || []) parametros.push(v === 'nome' ? primeiroNome : (v === 'link_contrato' ? await resolverLinkContrato(numeroCompleto) : (v === 'dias_vencido' ? await resolverDiasVencido(numeroCompleto) : '')));
                             // ver comentário em templateTemHeaderImagem — só manda o cabeçalho se
                             // o Template aprovado realmente tiver um.
-                            const headerImageUrl = (templateMediaPath && await templateTemHeaderImagem(templateWhatsapp.nome, entryEnvio.config))
+                            const headerImageUrl = (templateMediaPath && await templateTemHeaderImagem(templateWhatsapp.nome, configEnvio))
                                 ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}${templateMediaPath}` : null;
-                            resultadoCloud = await enviarTemplateWhatsappCloud(numeroCompleto, templateWhatsapp.nome, parametros, entryEnvio.config, headerImageUrl);
+                            resultadoCloud = await enviarTemplateWhatsappCloud(numeroCompleto, templateWhatsapp.nome, parametros, configEnvio, headerImageUrl);
                         } else {
-                            resultadoCloud = await enviarMensagemWhatsappCloud(numeroCompleto, textoPersonalizado, entryEnvio.config);
+                            resultadoCloud = await enviarMensagemWhatsappCloud(numeroCompleto, textoPersonalizado, configEnvio);
                         }
                         // Disparo nasce OCULTO do Bate Papo (pedido do usuário, 03/09):
                         // mensagem disparada só aparece na tela se o aluno responder —
@@ -7696,8 +7795,10 @@ function iniciarBroadcast(job) {
                         // revelar (ver revelarHistoricoOculto, chamado na resposta 'in').
                         await registrarMensagemEnviada(numeroCompleto, textoPersonalizado, nomeContato, resultadoCloud?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
                         enviadoPelaCloudApi = true;
+                        if (iConfig > 0) nomeEnvioReal = 'WhatsApp Business API (reserva da Coexistência)';
                     } catch (e) {
-                        console.log(`ℹ️ Disparo: falha via WhatsApp Business API pra ${numeroCompleto} (${e.message}) — tentando pelo número principal.`);
+                        const temReserva = iConfig < configsTentativa.length - 1;
+                        console.log(`ℹ️ Disparo: falha via ${configEnvio.viaCoex ? 'Coexistência' : 'WhatsApp Business API'} pra ${numeroCompleto} (${e.message}) — ${temReserva ? 'tentando pela API Oficial' : 'tentando pelo número principal'}.`);
                     }
                 }
 
@@ -7786,8 +7887,10 @@ function montarJobDisparo(req) {
 // (mensagens_personalizadas.template_whatsapp), calculados a partir da
 // categoria/mensagemId já resolvidos por montarJobDisparo.
 async function resolverRoteamentoETemplate(categoria, mensagemId) {
-    let numerosPermitidosIds = null;
-    if (categoria) {
+    // Regra marcada pra própria Mensagem Personalizada (Painel de Controle)
+    // vence a regra antiga por categoria.
+    let numerosPermitidosIds = await idsRoteamentoDaMensagem(mensagemId);
+    if (!numerosPermitidosIds && categoria) {
         const regra = await db.get('SELECT numeros_ids FROM disparo_roteamento WHERE campanha_chave = ?', categoria);
         if (regra?.numeros_ids) numerosPermitidosIds = regra.numeros_ids.split(',').filter(Boolean).map(Number);
     }
@@ -11166,6 +11269,22 @@ async function garantirNumeroDisparoCloudApi() {
 let poolRoundRobinIdx = 0;
 async function proximoClienteDoPool(idsPermitidos) {
     const rowCloudApi = await db.get("SELECT id, nome FROM disparo_numeros WHERE tipo = 'cloud_api' AND ativo = 1 LIMIT 1");
+
+    // Coexistência marcada (só existe no roteamento por Mensagem
+    // Personalizada): mesma regra das automações — sai pelo número em CoEx e,
+    // se ele falhar, pela API Oficial (configsReserva), sem rodízio.
+    if (Array.isArray(idsPermitidos) && idsPermitidos.includes(ROTEAMENTO_COEX_ID)) {
+        const configs = await configsEnvioCloudPorIds(idsPermitidos);
+        if (configs.length > 0) {
+            return {
+                dbId: configs[0].viaCoex ? ROTEAMENTO_COEX_ID : rowCloudApi?.id,
+                nome: configs[0].viaCoex ? 'WhatsApp Coexistência (celular)' : (rowCloudApi?.nome || 'WhatsApp Business API'),
+                tipo: 'cloud_api',
+                config: configs[0],
+                configsReserva: configs.slice(1),
+            };
+        }
+    }
 
     // Ids que não correspondem a NENHUM número cadastrado agora em "Números de
     // Envio" (o número foi excluído depois que a regra de roteamento foi

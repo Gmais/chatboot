@@ -772,6 +772,7 @@ navBtns.forEach(btn => {
             loadDisparoNumeros();
             loadDisparoRoteamento();
             loadGympulseUsaWhatsappCloud();
+            loadGympulseAtiva();
         }
         if (targetId === 'mensagens-section') loadRegras();
         if (targetId === 'ia-section') { loadIaConfig(); loadIaExemplosContagem(); }
@@ -3239,6 +3240,8 @@ const disparoNumeroPairingResultado = document.getElementById('disparo-numero-pa
 let disparoNumerosCache = [];
 let disparoRoteamentoCache = {};
 let disparoRoteamentoAutomacoesCache = [];
+let roteamentoMensagensCache = [];
+const roteamentoMensagensLista = document.getElementById('roteamento-mensagens-lista');
 
 const DISPARO_NUMERO_STATUS_LABEL = {
     dormant: { texto: 'Não conectado', cor: 'var(--text-3)' },
@@ -3316,12 +3319,14 @@ async function loadDisparoRoteamento() {
         // Roteamento agora é por Automação (id), não por categoria fixa —
         // busca a lista de Automações de verdade toda vez, pra refletir
         // automações novas sem precisar mexer em código (pedido do usuário).
-        const [resRot, resAuto] = await Promise.all([
+        const [resRot, resAuto, resMsgs] = await Promise.all([
             fetch('/api/disparo-roteamento'),
             fetch('/api/automacoes'),
+            fetch('/api/mensagens-personalizadas'),
         ]);
         disparoRoteamentoCache = await resRot.json();
         disparoRoteamentoAutomacoesCache = await resAuto.json();
+        roteamentoMensagensCache = await resMsgs.json();
         renderDisparoRoteamentoLista();
     } catch (e) {
         console.error('Erro ao carregar roteamento de disparo', e);
@@ -3329,6 +3334,7 @@ async function loadDisparoRoteamento() {
 }
 
 function renderDisparoRoteamentoLista() {
+    renderRoteamentoMensagensLista();
     if (!disparoRoteamentoLista) return;
     if (disparoNumerosCache.length === 0) {
         disparoRoteamentoLista.innerHTML = '<p style="color:var(--text-3);font-size:.82rem;text-align:center;padding:1rem">Cadastre pelo menos um número de envio pra configurar o roteamento.</p>';
@@ -3364,6 +3370,62 @@ function renderDisparoRoteamentoLista() {
     }).join('');
 }
 
+// Mensagens Personalizadas: só a API Oficial e a Coexistência (os números do
+// pool de Disparo não entram — no Bate Papo eles nem respondem contato).
+// Chave "msg:<id>" na mesma tabela de roteamento das automações.
+function renderRoteamentoMensagensLista() {
+    if (!roteamentoMensagensLista) return;
+    const numerosApi = disparoNumerosCache.filter(n => n.tipo === 'cloud_api');
+    if (roteamentoMensagensCache.length === 0) {
+        roteamentoMensagensLista.innerHTML = '<p style="color:var(--text-3);font-size:.82rem;text-align:center;padding:1rem">Nenhuma Mensagem Personalizada criada ainda.</p>';
+        return;
+    }
+    roteamentoMensagensLista.innerHTML = roteamentoMensagensCache.map(m => {
+        const chave = `msg:${m.id}`;
+        const selecionados = disparoRoteamentoCache[chave] || [];
+        let temTemplate = false;
+        try { temTemplate = !!JSON.parse(m.template_whatsapp || 'null')?.nome; } catch (_) { }
+        return `
+            <div class="disparo-roteamento-row" data-campanha="${chave}" style="display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.5rem 0;border-bottom:1px solid rgba(255,255,255,0.05)">
+                <span style="min-width:220px;font-size:.85rem;color:var(--text-1)">
+                    ${String(m.nome || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}${!m.ativo ? ' <span style="color:var(--text-3);font-size:.72rem">(desativada)</span>' : ''}${temTemplate ? '' : ' <span style="color:var(--amber);font-size:.72rem" title="Sem modelo aprovado pela Meta: pela API só sai como texto livre, que não chega pra contato fora da janela de 24h">(sem modelo)</span>'}
+                </span>
+                <div style="display:flex;gap:.8rem;flex-wrap:wrap">
+                    ${numerosApi.map(n => `
+                        <label style="display:flex;align-items:center;gap:.3rem;cursor:pointer;font-size:.8rem;color:var(--text-2)">
+                            <input type="checkbox" class="disparo-roteamento-check" data-campanha="${chave}" data-numero-id="${n.id}" ${selecionados.includes(n.id) ? 'checked' : ''} style="accent-color:var(--green)">
+                            ${n.nome}
+                        </label>
+                    `).join('')}
+                    <label title="Tenta primeiro o número do celular da recepção (Coexistência); se falhar ou o modelo ainda não estiver aprovado nele, manda sozinho pela API Oficial" style="display:flex;align-items:center;gap:.3rem;cursor:pointer;font-size:.8rem;color:var(--text-2)">
+                        <input type="checkbox" class="disparo-roteamento-check" data-campanha="${chave}" data-numero-id="-1" ${selecionados.includes(-1) ? 'checked' : ''} style="accent-color:var(--green)">
+                        WhatsApp Coexistência (celular)
+                    </label>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+roteamentoMensagensLista?.addEventListener('change', async (e) => {
+    const check = e.target.closest('.disparo-roteamento-check');
+    if (!check) return;
+    const campanha = check.dataset.campanha;
+    const row = check.closest('.disparo-roteamento-row');
+    const idsMarcados = [...row.querySelectorAll('.disparo-roteamento-check:checked')].map(c => Number(c.dataset.numeroId));
+    disparoRoteamentoCache[campanha] = idsMarcados;
+    try {
+        const res = await fetch(`/api/disparo-roteamento/${encodeURIComponent(campanha)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ numeros_ids: idsMarcados }),
+        });
+        if (!res.ok) throw new Error('Falha ao salvar');
+    } catch (err) {
+        showToast('Erro', 'Não foi possível salvar o roteamento.', 'error');
+    }
+});
+
 disparoRoteamentoLista?.addEventListener('change', async (e) => {
     const check = e.target.closest('.disparo-roteamento-check');
     if (!check) return;
@@ -3379,6 +3441,50 @@ disparoRoteamentoLista?.addEventListener('change', async (e) => {
         });
     } catch (err) {
         showToast('Erro', 'Não foi possível salvar o roteamento.', 'error');
+    }
+});
+
+// =====================================
+// GYMPULSE — liga/desliga geral das mensagens (botão no fim do card de Roteamento)
+// =====================================
+const btnGympulseAtiva = document.getElementById('btn-gympulse-ativa');
+const gympulseAtivaRotulo = document.getElementById('gympulse-ativa-rotulo');
+let gympulseAtiva = true;
+
+function renderGympulseAtiva() {
+    if (btnGympulseAtiva) btnGympulseAtiva.className = `toggle-btn ${gympulseAtiva ? 'on' : 'off'}`;
+    if (gympulseAtivaRotulo) {
+        gympulseAtivaRotulo.textContent = gympulseAtiva ? 'Ativadas' : 'Desativadas';
+        gympulseAtivaRotulo.style.color = gympulseAtiva ? 'var(--green)' : 'var(--text-3)';
+    }
+}
+
+async function loadGympulseAtiva() {
+    if (!btnGympulseAtiva) return;
+    try {
+        const res = await fetch('/api/gympulse/ativa');
+        gympulseAtiva = (await res.json()).ativa !== false;
+        renderGympulseAtiva();
+    } catch (e) {
+        console.error('Erro ao carregar liga/desliga do Gympulse', e);
+    }
+}
+
+btnGympulseAtiva?.addEventListener('click', async () => {
+    const ativar = !gympulseAtiva;
+    if (!ativar && !confirm('Desativar as mensagens do Gympulse? Os alunos param de receber resumo de treino, ranking e mensagens de engajamento até ativar de novo.')) return;
+    try {
+        const res = await fetch('/api/gympulse/ativa', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ativa: ativar }),
+        });
+        if (!res.ok) throw new Error('Falha ao salvar');
+        gympulseAtiva = !!(await res.json()).ativa;
+        renderGympulseAtiva();
+        showToast('Gympulse', gympulseAtiva ? 'Mensagens ativadas' : 'Mensagens desativadas', 'success', 2500);
+    } catch (e) {
+        showToast('Erro', 'Não foi possível salvar', 'error');
     }
 });
 
@@ -4712,6 +4818,11 @@ const CM = (() => {
         if (!activePhone || !chatInput) return;
         const texto = chatInput.value.trim();
         if (!texto) return;
+        // Mensagem do menu "/" enviada SEM edição: manda o id junto pro servidor
+        // poder usar o modelo aprovado (contato fora da janela de 24h). Editou =
+        // texto livre, como sempre.
+        const mensagemId = (mensagemSlashEscolhida && texto === mensagemSlashEscolhida.texto) ? mensagemSlashEscolhida.id : null;
+        mensagemSlashEscolhida = null;
 
         chatInput.value = '';
         chatInput.style.height = 'auto';
@@ -4721,7 +4832,7 @@ const CM = (() => {
             const res = await fetch(`/api/conversas/${encodeURIComponent(activePhone)}/enviar`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ texto })
+                body: JSON.stringify(mensagemId ? { texto, mensagemId } : { texto })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Erro ao enviar');
@@ -4737,6 +4848,7 @@ const CM = (() => {
 
     // ---- Menu "/" de mensagens pré-definidas ----
     let mensagensSlash = [];
+    let mensagemSlashEscolhida = null; // { id, texto } da última escolhida no menu "/" (ver sendManual)
     let slashFiltradas = [];
     let slashIndex = -1;
 
@@ -4793,6 +4905,7 @@ const CM = (() => {
     function aplicarMensagemSlash(msg) {
         if (!msg || !chatInput) return;
         chatInput.value = msg.texto || '';
+        mensagemSlashEscolhida = { id: msg.id, texto: (msg.texto || '').trim() };
         fecharSlashMenu();
         chatInput.focus();
         chatInput.style.height = 'auto';
