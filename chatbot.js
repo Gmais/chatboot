@@ -1019,6 +1019,17 @@ async function initDB() {
             campanha_chave TEXT PRIMARY KEY,
             numeros_ids TEXT NOT NULL
         );
+        -- Contador de envios por Automação (coluna da tela Roteamento): uma linha por
+        -- mensagem aceita, com o canal que saiu — 'api' (API Oficial), 'coex'
+        -- (Coexistência) ou 'principal' (WhatsApp Web). chave = id da automação ou
+        -- 'gympulse'. Conta a partir do deploy (não há histórico de antes).
+        CREATE TABLE IF NOT EXISTS automacao_envios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chave TEXT NOT NULL,
+            canal TEXT NOT NULL,
+            ts DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_automacao_envios_ts ON automacao_envios (ts);
         CREATE TABLE IF NOT EXISTS programacoes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             nome TEXT NOT NULL,
@@ -1971,6 +1982,13 @@ async function registrarMensagemEnviada(telefone, texto, nome, msgId = null, man
     io.emit('message_out', { to: numeroLimpo, text: texto, ts: Date.now() });
     io.emit('stats', stats);
     if (manual) indexarExemploConsultora(numeroLimpo, texto).catch(e => console.error('Erro ao indexar exemplo (fire-and-forget):', e.message));
+}
+
+// Conta 1 envio de automação no canal que saiu ('api' | 'coex' | 'principal').
+// Nunca derruba o envio: se o insert falhar, só registra no log.
+async function registrarEnvioAutomacao(chave, canal) {
+    try { await db.run('INSERT INTO automacao_envios (chave, canal) VALUES (?, ?)', [String(chave), canal]); }
+    catch (e) { console.error('Erro ao contar envio da automação:', e.message); }
 }
 
 async function registerLead(telefone, canal = 'whatsapp') {
@@ -3707,6 +3725,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             if (!templateCandidato) return false;
             try {
                 const resultadoTemplate = await enviarTemplateWhatsappCloud(telefoneLimpo, templateCandidato.template, templateCandidato.parametros, configWhatsappCloud, templateCandidato.imagem || null);
+                await registrarEnvioAutomacao('gympulse', configWhatsappCloud.viaCoex ? 'coex' : 'api');
                 const textoEnviado = (await textoEnviadoPeloTemplate(templateCandidato.template, templateCandidato.parametros, configWhatsappCloud)) || mensagem;
                 await registrarMensagemEnviada(telefoneLimpo, textoEnviado, nomeExibir, resultadoTemplate?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud');
                 console.log(`✅ Gympulse: entregue via template "${templateCandidato.template}" pra ${telefoneLimpo}.`);
@@ -3733,6 +3752,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             if (!enviadoPelaCloudApi) {
                 try {
                     const resultado = await enviarMensagemWhatsappCloud(telefoneLimpo, mensagem, configWhatsappCloud);
+                    await registrarEnvioAutomacao('gympulse', configWhatsappCloud.viaCoex ? 'coex' : 'api');
                     const wamid = resultado?.messages?.[0]?.id || null;
                     await registrarMensagemEnviada(telefoneLimpo, mensagem, nomeExibir, wamid, false, 'text', null, 'whatsapp_cloud');
                     enviadoPelaCloudApi = true;
@@ -3776,6 +3796,7 @@ app.post('/webhooks/gympulse-daily-report', async (req, res) => {
             marcarMensagemComoDoSistema(null, telefoneLimpo, mensagem);
             const sentMsg = await sendMessageComRetryLid(client, chatId, mensagem, { waitUntilMsgSent: true });
             await registrarMensagemEnviada(telefoneLimpo, mensagem, nomeExibir, idSerializado(sentMsg));
+            await registrarEnvioAutomacao('gympulse', 'principal');
         }
 
         res.json({ success: true });
@@ -5829,6 +5850,7 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                         const payloadsBotoes = (template.botoes_agenda_af && agendamentoAF)
                                             ? [`af:confirmar:${agendamentoAF.appointment_id}`, `af:remarcar:${agendamentoAF.appointment_id}`] : null;
                                         const resultadoTemplate = await enviarTemplateWhatsappCloud(numLimpo, template.nome, parametros, configWhatsappCloud, headerImageUrl, payloadsBotoes);
+                                        await registrarEnvioAutomacao(automacaoId, configWhatsappCloud.viaCoex ? 'coex' : 'api');
                                         await registrarMensagemEnviada(numLimpo, texto, nome, resultadoTemplate?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
                                         if (configWhatsappCloud.viaCoex) await registrarRotaWhatsappCloud(numLimpo, configWhatsappCloud.phoneNumberId); // respostas/manual desse contato seguem pelo mesmo número
                                         sucesso = true;
@@ -5839,6 +5861,7 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                 } else {
                                     try {
                                         const resultado = await enviarMensagemWhatsappCloud(numLimpo, texto, configWhatsappCloud);
+                                        await registrarEnvioAutomacao(automacaoId, configWhatsappCloud.viaCoex ? 'coex' : 'api');
                                         await registrarMensagemEnviada(numLimpo, texto, nome, resultado?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
                                         if (configWhatsappCloud.viaCoex) await registrarRotaWhatsappCloud(numLimpo, configWhatsappCloud.phoneNumberId);
                                         sucesso = true;
@@ -5879,6 +5902,7 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                     // "Cannot read properties of undefined"), sem tratar como falha.
                                     const tipoMedia = msg.media_tipo === 'file' ? 'document' : (msg.media_tipo || 'document');
                                     await registrarMensagemEnviada(numLimpo, texto || '[mídia]', nome, idSerializado(sent), false, tipoMedia, msg.media_path, 'whatsapp', true);
+                                    await registrarEnvioAutomacao(automacaoId, 'principal');
                                     sucesso = true;
                                 } else {
                                     console.error(`Disparo automação #${automacaoId}: mídia não encontrada (${msg.media_path}) pra ${numLimpo}`);
@@ -5893,6 +5917,7 @@ async function dispararMensagensDaAutomacao(automacaoId) {
                                 marcarMensagemComoDoSistema(null, numLimpo, texto);
                                 const sent = await sendMessageComRetryLid(client, chatId, texto, { waitUntilMsgSent: true });
                                 await registrarMensagemEnviada(numLimpo, texto, nome, idSerializado(sent), false, 'text', null, 'whatsapp', true);
+                                await registrarEnvioAutomacao(automacaoId, 'principal');
                                 sucesso = true;
                             }
                         }
@@ -6081,6 +6106,7 @@ async function reenviarTodasAsFalhas() {
             aoSucesso: async () => {
                 await db.run('DELETE FROM contato_automacao_estado WHERE telefone = ? AND automacao_id = ?', [f.telefone, f.automacao_id]);
                 await db.run('UPDATE automacoes SET total_concluidos = total_concluidos + 1 WHERE id = ?', f.automacao_id);
+                await registrarEnvioAutomacao(f.automacao_id, usaApi ? 'api' : 'principal');
             },
         };
         (usaApi ? itensApi : itensWeb).push(item);
@@ -11659,6 +11685,33 @@ setTimeout(() => {
     renovarCacheCustosEnvio();
     setInterval(renovarCacheCustosEnvio, 9 * 60 * 1000);
 }, 60 * 1000);
+
+// Contador de mensagens enviadas por Automação (coluna do Roteamento). Dia = hoje
+// desde 00:00 de São Paulo; semana/mês = últimos 7/30 dias (mesma regra dos rótulos
+// do Alerta de Gastos). Devolve, por automação: API Oficial, Coexistência e Ambas.
+const PERIODOS_CONTADOR_ENVIOS = { dia: 1, semana: 7, mes: 30 };
+app.get('/api/automacoes-envios', async (req, res) => {
+    const periodo = Object.hasOwn(PERIODOS_CONTADOR_ENVIOS, req.query.periodo) ? req.query.periodo : 'semana';
+    try {
+        // Brasil não tem horário de verão desde 2019: São Paulo = UTC-3 fixo.
+        const agoraSP = new Date(Date.now() - 3 * 3600 * 1000);
+        const hojeInicioSP = Date.UTC(agoraSP.getUTCFullYear(), agoraSP.getUTCMonth(), agoraSP.getUTCDate(), 3); // 00:00 em SP = 03:00 UTC
+        const inicio = new Date(hojeInicioSP - (PERIODOS_CONTADOR_ENVIOS[periodo] - 1) * 86400000);
+        // Mesmo formato do CURRENT_TIMESTAMP gravado (UTC, 'AAAA-MM-DD HH:MM:SS').
+        const inicioSql = inicio.toISOString().slice(0, 19).replace('T', ' ');
+        const rows = await db.all('SELECT chave, canal, COUNT(*) AS n FROM automacao_envios WHERE ts >= ? GROUP BY chave, canal', inicioSql);
+        const dados = {};
+        for (const r of rows) {
+            const d = dados[r.chave] || (dados[r.chave] = { api: 0, coex: 0, ambas: 0 });
+            if (r.canal === 'api') d.api += r.n;
+            else if (r.canal === 'coex') d.coex += r.n;
+        }
+        for (const d of Object.values(dados)) d.ambas = d.api + d.coex;
+        res.json({ periodo, inicio: inicio.toISOString(), dados });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
 
 app.get('/api/custos-envio', async (req, res) => {
     const periodo = DIAS_POR_PERIODO_CUSTO[req.query.periodo] ? req.query.periodo : 'semana';

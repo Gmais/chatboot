@@ -3343,6 +3343,89 @@ custosEnvioResumo?.addEventListener('click', async (e) => {
     }
 });
 
+// ---- Contador de mensagens enviadas por Automação (coluna do Roteamento) ----
+// /api/automacoes-envios: quantas mensagens cada automação enviou, por período
+// (Dia / Semana / Mês) e por canal (API Oficial, Coexistência ou as duas).
+const contadorEnviosPeriodoBtns = document.getElementById('contador-envios-periodo');
+const contadorEnviosCanalBtns = document.getElementById('contador-envios-canal');
+const contadorEnviosTotal = document.getElementById('contador-envios-total');
+let contadorEnviosPeriodo = 'semana';
+let contadorEnviosCanal = 'ambas';
+let contadorEnviosDados = null; // null = ainda consultando
+
+function valorContadorEnvios(chave) {
+    const d = contadorEnviosDados?.dados?.[chave];
+    return d ? (Number(d[contadorEnviosCanal]) || 0) : 0;
+}
+
+// Célula da coluna de envios de uma linha (chave = id da automação ou 'gympulse').
+// Usada tanto na montagem da lista quanto na atualização, pra nunca sumir o número
+// quando a lista é redesenhada (ex: ao marcar um checkbox).
+function htmlContadorEnvios(chave) {
+    const estilo = 'min-width:110px;text-align:right;font-size:.8rem;white-space:nowrap';
+    let miolo;
+    if (!contadorEnviosDados) miolo = '<span style="color:var(--text-3)">…</span>';
+    else if (contadorEnviosDados.erro) miolo = '<span style="color:var(--text-3)" title="Não foi possível contar os envios agora">—</span>';
+    else {
+        const n = valorContadorEnvios(chave);
+        miolo = `<strong style="color:${n > 0 ? 'var(--text-1)' : 'var(--text-3)'}">${n.toLocaleString('pt-BR')}</strong> <span style="color:var(--text-3);font-size:.72rem">envios</span>`;
+    }
+    return `<span class="contador-envios-cel" data-contador-chave="${chave}" style="${estilo}">${miolo}</span>`;
+}
+
+function estiloBotaoAtivo(b, ativo) {
+    b.style.background = ativo ? 'var(--green)' : '';
+    b.style.color = ativo ? '#06210f' : '';
+    b.style.fontWeight = ativo ? '700' : '';
+}
+
+function atualizarContadorEnviosNaTela() {
+    document.querySelectorAll('.contador-envios-cel').forEach(el => { el.outerHTML = htmlContadorEnvios(el.dataset.contadorChave); });
+    contadorEnviosPeriodoBtns?.querySelectorAll('button').forEach(b => estiloBotaoAtivo(b, b.dataset.periodo === contadorEnviosPeriodo));
+    contadorEnviosCanalBtns?.querySelectorAll('button').forEach(b => estiloBotaoAtivo(b, b.dataset.canal === contadorEnviosCanal));
+    if (contadorEnviosTotal) {
+        if (!contadorEnviosDados) contadorEnviosTotal.textContent = '…';
+        else if (contadorEnviosDados.erro) contadorEnviosTotal.textContent = '—';
+        else {
+            const total = Object.values(contadorEnviosDados.dados || {}).reduce((s, d) => s + (Number(d[contadorEnviosCanal]) || 0), 0);
+            contadorEnviosTotal.textContent = total.toLocaleString('pt-BR');
+        }
+    }
+}
+
+async function loadContadorEnvios() {
+    if (!contadorEnviosPeriodoBtns) return;
+    try {
+        const res = await fetch(`/api/automacoes-envios?periodo=${contadorEnviosPeriodo}`);
+        const dados = await res.json();
+        if (!res.ok) throw new Error(dados.error || 'Erro ao contar envios');
+        contadorEnviosDados = dados;
+    } catch (e) {
+        console.error('Erro ao carregar contador de envios', e);
+        contadorEnviosDados = { periodo: contadorEnviosPeriodo, dados: {}, erro: e.message };
+    }
+    atualizarContadorEnviosNaTela();
+}
+
+contadorEnviosPeriodoBtns?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-periodo]');
+    if (!btn || btn.dataset.periodo === contadorEnviosPeriodo) return;
+    contadorEnviosPeriodo = btn.dataset.periodo;
+    contadorEnviosDados = null;
+    atualizarContadorEnviosNaTela();
+    loadContadorEnvios();
+});
+
+contadorEnviosCanalBtns?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-canal]');
+    if (!btn || btn.dataset.canal === contadorEnviosCanal) return;
+    contadorEnviosCanal = btn.dataset.canal;
+    atualizarContadorEnviosNaTela();
+});
+
+// É um monitor: recarrega sozinho a cada minuto (consulta pequena, só o contador).
+setInterval(() => { if (contadorEnviosDados) loadContadorEnvios(); }, 60 * 1000);
+
 const DISPARO_NUMERO_STATUS_LABEL = {
     dormant: { texto: 'Não conectado', cor: 'var(--text-3)' },
     initializing: { texto: 'Conectando...', cor: 'var(--amber)' },
@@ -3429,6 +3512,7 @@ async function loadDisparoRoteamento() {
         roteamentoMensagensCache = await resMsgs.json();
         renderDisparoRoteamentoLista();
         loadCustosEnvio();
+        loadContadorEnvios();
     } catch (e) {
         console.error('Erro ao carregar roteamento de disparo', e);
     }
@@ -3480,6 +3564,7 @@ function renderDisparoRoteamentoLista() {
                         WhatsApp Coexistência (celular)
                     </label>
                 </div>
+                ${htmlContadorEnvios(chave)}
                 ${celulaCustoEnvio('automacoes', a.id)}
             </div>
         `;
@@ -3513,6 +3598,7 @@ function linhaGympulseRoteamento() {
                 <span id="gympulse-ativa-rotulo" style="font-size:.75rem;font-weight:600;color:${gympulseAtiva ? 'var(--green)' : 'var(--text-3)'}">${gympulseAtiva ? 'Ativadas' : 'Desativadas'}</span>
                 <button type="button" class="toggle-btn ${gympulseAtiva ? 'on' : 'off'}" id="btn-gympulse-ativa" title="Liga/desliga as mensagens do Gympulse pros alunos (desligado = recebe do Gympulse e não envia nada)" aria-label="Ligar ou desligar as mensagens do Gympulse"></button>
             </div>
+            ${htmlContadorEnvios('gympulse')}
             ${celulaCustoEnvio('gympulse', null)}
         </div>
     `;
