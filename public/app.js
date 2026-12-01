@@ -3243,6 +3243,92 @@ let disparoRoteamentoAutomacoesCache = [];
 let roteamentoMensagensCache = [];
 const roteamentoMensagensLista = document.getElementById('roteamento-mensagens-lista');
 
+// ---- Custo de envio (lado direito de cada linha) ----
+// Vem de /api/custos-envio: custo REAL informado pela Meta por modelo
+// (Semanal é o padrão). Automação = soma dos modelos das mensagens dela.
+const custosEnvioResumo = document.getElementById('custos-envio-resumo');
+const custosEnvioFiltro = document.getElementById('custos-envio-filtro');
+let custosEnvioPeriodo = 'semana';
+let custosEnvioDados = null;
+let custosEnvioCarregando = false;
+
+function formatarCustoEnvio(valor) {
+    const moeda = custosEnvioDados?.moeda || 'BRL';
+    try { return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: moeda }).format(valor || 0); }
+    catch (_) { return `${moeda} ${(valor || 0).toFixed(2)}`; }
+}
+
+// HTML da célula de custo (à direita) de uma linha: tipo 'automacoes' ou 'mensagens'.
+function celulaCustoEnvio(tipo, id) {
+    const estilo = 'margin-left:auto;min-width:130px;text-align:right;font-size:.8rem;white-space:nowrap';
+    if (custosEnvioCarregando && !custosEnvioDados) return `<span style="${estilo};color:var(--text-3)">…</span>`;
+    const v = custosEnvioDados?.[tipo]?.[id];
+    if (!v) return `<span style="${estilo};color:var(--text-3)">—</span>`;
+    const cor = v.custo > 0 ? 'var(--amber)' : 'var(--text-3)';
+    return `<span style="${estilo}" title="${v.enviados} envio(s) por modelo no período"><strong style="color:${cor}">${formatarCustoEnvio(v.custo)}</strong> <span style="color:var(--text-3);font-size:.72rem">· ${v.enviados} env.</span></span>`;
+}
+
+function renderCustosEnvioResumo() {
+    custosEnvioFiltro?.querySelectorAll('.custo-filtro-btn').forEach(b => {
+        const ativo = b.dataset.periodo === custosEnvioPeriodo;
+        b.style.background = ativo ? 'var(--green)' : '';
+        b.style.color = ativo ? '#06210f' : '';
+        b.style.fontWeight = ativo ? '700' : '';
+    });
+    if (!custosEnvioResumo) return;
+    if (custosEnvioCarregando) { custosEnvioResumo.textContent = 'Consultando a Meta…'; return; }
+    if (!custosEnvioDados) { custosEnvioResumo.textContent = ''; return; }
+    const rotulo = { dia: 'hoje', semana: 'últimos 7 dias', mes: 'últimos 30 dias' }[custosEnvioDados.periodo] || '';
+    const erros = custosEnvioDados.erros || [];
+    let html = `Total ${rotulo}: <strong style="color:var(--amber)">${formatarCustoEnvio(custosEnvioDados.total)}</strong> <span title="Valor que a Meta informa por modelo (dias em UTC). Texto livre dentro das 24h não é cobrado.">(custo real da Meta)</span>`;
+    if (erros.length) {
+        const nomes = { principal: 'API Oficial', coexistencia: 'Coexistência' };
+        html += `<div style="color:var(--red);margin-top:.2rem">⚠️ Sem dados de ${erros.map(e => `${nomes[e.origem] || e.origem} (${String(e.erro).replace(/</g, '&lt;')})`).join('; ')}</div>`;
+        html += `<button type="button" class="btn-secondary" id="btn-custos-ativar-estatisticas" style="margin-top:.4rem;padding:.3rem .7rem;font-size:.75rem">📊 Ativar estatísticas de custo na Meta</button>`;
+    }
+    custosEnvioResumo.innerHTML = html;
+}
+
+async function loadCustosEnvio(atualizar = false) {
+    custosEnvioCarregando = true;
+    renderCustosEnvioResumo();
+    try {
+        const res = await fetch(`/api/custos-envio?periodo=${custosEnvioPeriodo}${atualizar ? '&atualizar=1' : ''}`);
+        const dados = await res.json();
+        if (!res.ok) throw new Error(dados.error || 'Erro ao consultar custos');
+        custosEnvioDados = dados;
+    } catch (e) {
+        custosEnvioDados = { periodo: custosEnvioPeriodo, total: 0, mensagens: {}, automacoes: {}, erros: [{ origem: 'painel', erro: e.message }] };
+    } finally {
+        custosEnvioCarregando = false;
+        renderCustosEnvioResumo();
+        renderDisparoRoteamentoLista();
+    }
+}
+
+custosEnvioFiltro?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.custo-filtro-btn');
+    if (!btn || btn.dataset.periodo === custosEnvioPeriodo) return;
+    custosEnvioPeriodo = btn.dataset.periodo;
+    custosEnvioDados = null;
+    loadCustosEnvio();
+});
+
+custosEnvioResumo?.addEventListener('click', async (e) => {
+    if (!e.target.closest('#btn-custos-ativar-estatisticas')) return;
+    if (!confirm('Ativar as estatísticas de modelos na Meta?\n\n• Na Meta isso NÃO pode ser desativado depois.\n• A Meta passa a contar cliques nos botões de link das mensagens.\n• O custo só aparece a partir de hoje (não tem histórico de antes).\n\nContinuar?')) return;
+    try {
+        const res = await fetch('/api/custos-envio/ativar-estatisticas', { method: 'POST' });
+        const dados = await res.json();
+        const falhas = (dados.resultado || []).filter(r => !r.ok);
+        if (falhas.length) showToast('Atenção', `Não ativou em: ${falhas.map(f => `${f.origem} (${f.erro})`).join('; ')}`, 'error', 9000);
+        else showToast('Custos', 'Estatísticas ativadas. O custo aparece conforme a Meta for registrando os envios.', 'success', 6000);
+        loadCustosEnvio(true);
+    } catch (err) {
+        showToast('Erro', 'Não foi possível ativar as estatísticas.', 'error');
+    }
+});
+
 const DISPARO_NUMERO_STATUS_LABEL = {
     dormant: { texto: 'Não conectado', cor: 'var(--text-3)' },
     initializing: { texto: 'Conectando...', cor: 'var(--amber)' },
@@ -3328,6 +3414,7 @@ async function loadDisparoRoteamento() {
         disparoRoteamentoAutomacoesCache = await resAuto.json();
         roteamentoMensagensCache = await resMsgs.json();
         renderDisparoRoteamentoLista();
+        loadCustosEnvio();
     } catch (e) {
         console.error('Erro ao carregar roteamento de disparo', e);
     }
@@ -3365,6 +3452,7 @@ function renderDisparoRoteamentoLista() {
                         WhatsApp Coexistência (celular)
                     </label>
                 </div>
+                ${celulaCustoEnvio('automacoes', a.id)}
             </div>
         `;
     }).join('');
@@ -3402,6 +3490,7 @@ function renderRoteamentoMensagensLista() {
                         WhatsApp Coexistência (celular)
                     </label>
                 </div>
+                ${celulaCustoEnvio('mensagens', m.id)}
             </div>
         `;
     }).join('');

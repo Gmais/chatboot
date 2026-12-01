@@ -95,7 +95,7 @@ const moment = require('moment-timezone');
 // Tudo que era da Pacto agora vem do GymFit: consultas (aluno, parcelas, contratos, operações), matrícula de aluno novo e Pix de parcela.
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
-const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
+const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
 const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda } = require('./agenda');
 
 // Descobre se um Template aprovado pela Meta REALMENTE tem um componente de
@@ -11456,6 +11456,120 @@ app.delete('/api/disparo-numeros/:id', async (req, res) => {
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
+});
+
+// =====================================
+// CUSTO DE ENVIO POR AUTOMAÇÃO / MENSAGEM (lado direito do Roteamento no Painel)
+// =====================================
+// Custo REAL que a Meta informa por Template (template_analytics), somando a
+// WABA principal e a da Coexistência (os templates copiados têm o mesmo nome).
+// Mensagem Personalizada = custo do Template dela. Automação = soma dos
+// Templates distintos das mensagens do pool dela (um Template usado também
+// no Disparo entra nos dois — a Meta não separa por origem). Texto livre
+// dentro da janela de 24h não é cobrado, então não aparece aqui.
+// Períodos: dia = hoje (UTC, como a Meta agrupa), semana = 7 dias, mês = 30 dias.
+const DIAS_POR_PERIODO_CUSTO = { dia: 1, semana: 7, mes: 30 };
+const custosEnvioCache = new Map(); // periodo → { em, dados }
+const CUSTOS_ENVIO_CACHE_MS = 10 * 60 * 1000;
+
+async function wabasParaCusto() {
+    const principal = await obterConfigWhatsappCloud();
+    const wabaCoex = (await db.get("SELECT valor FROM configuracoes WHERE chave = 'whatsapp_coex_waba_id'"))?.valor || null;
+    const wabas = [];
+    if (principal.accessToken && principal.wabaId) wabas.push({ origem: 'principal', wabaId: principal.wabaId });
+    if (principal.accessToken && wabaCoex && wabaCoex !== principal.wabaId) wabas.push({ origem: 'coexistencia', wabaId: wabaCoex });
+    return { accessToken: principal.accessToken, wabas };
+}
+
+async function calcularCustosEnvio(periodo) {
+    const dias = DIAS_POR_PERIODO_CUSTO[periodo];
+    const hojeUtc = new Date(); hojeUtc.setUTCHours(0, 0, 0, 0);
+    const inicioUnix = Math.floor(hojeUtc.getTime() / 1000) - (dias - 1) * 86400;
+    const fimUnix = Math.floor(Date.now() / 1000);
+
+    const mensagens = await db.all('SELECT id, template_whatsapp FROM mensagens_personalizadas');
+    const templateDaMensagem = new Map();
+    for (const m of mensagens) {
+        try { const t = JSON.parse(m.template_whatsapp || 'null'); if (t?.nome) templateDaMensagem.set(m.id, t.nome); } catch (_) { }
+    }
+    const nomesUsados = new Set(templateDaMensagem.values());
+
+    const custoPorNome = new Map(); // nome do Template → { custo, enviados }
+    const erros = [];
+    let moeda = null;
+    const { accessToken, wabas } = await wabasParaCusto();
+    for (const { origem, wabaId } of wabas) {
+        try {
+            const templates = (await listarTemplatesWhatsappCloud({ accessToken, wabaId })).filter(t => nomesUsados.has(t.name));
+            const nomePorId = new Map(templates.map(t => [String(t.id), t.name]));
+            const porId = await custoTemplatesWhatsappCloud([...nomePorId.keys()], inicioUnix, fimUnix, { accessToken, wabaId });
+            for (const [id, v] of porId) {
+                const nome = nomePorId.get(id);
+                if (!nome) continue;
+                const atual = custoPorNome.get(nome) || { custo: 0, enviados: 0 };
+                atual.custo += v.custo;
+                atual.enviados += v.enviados;
+                custoPorNome.set(nome, atual);
+            }
+            if (!moeda) moeda = await moedaWabaWhatsappCloud({ accessToken, wabaId }).catch(() => null);
+        } catch (e) {
+            erros.push({ origem, erro: e.message });
+        }
+    }
+
+    const porMensagem = {};
+    for (const [id, nome] of templateDaMensagem) {
+        const v = custoPorNome.get(nome);
+        porMensagem[id] = v ? { custo: v.custo, enviados: v.enviados } : { custo: 0, enviados: 0 };
+    }
+    const porAutomacao = {};
+    for (const a of await db.all('SELECT id FROM automacoes')) {
+        const nomes = new Set();
+        for (const msg of await poolMensagensDaAutomacao(a.id)) {
+            const nome = templateDaMensagem.get(msg.id);
+            if (nome) nomes.add(nome);
+        }
+        const total = { custo: 0, enviados: 0 };
+        for (const nome of nomes) {
+            const v = custoPorNome.get(nome);
+            if (v) { total.custo += v.custo; total.enviados += v.enviados; }
+        }
+        porAutomacao[a.id] = total;
+    }
+    const totalGeral = [...custoPorNome.values()].reduce((s, v) => s + v.custo, 0);
+    return { periodo, inicio: new Date(inicioUnix * 1000).toISOString(), moeda: moeda || 'BRL', total: totalGeral, mensagens: porMensagem, automacoes: porAutomacao, erros };
+}
+
+app.get('/api/custos-envio', async (req, res) => {
+    const periodo = DIAS_POR_PERIODO_CUSTO[req.query.periodo] ? req.query.periodo : 'semana';
+    try {
+        const cache = custosEnvioCache.get(periodo);
+        if (cache && Date.now() - cache.em < CUSTOS_ENVIO_CACHE_MS && req.query.atualizar !== '1') return res.json(cache.dados);
+        const dados = await calcularCustosEnvio(periodo);
+        // Só guarda em cache quando veio pelo menos uma WABA sem erro.
+        if (dados.erros.length < (await wabasParaCusto()).wabas.length) custosEnvioCache.set(periodo, { em: Date.now(), dados });
+        res.json(dados);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Botão "Ativar estatísticas de custo" — IRREVERSÍVEL na Meta (ver
+// ativarEstatisticasTemplatesWhatsappCloud); só roda pelo clique, com confirmação na tela.
+app.post('/api/custos-envio/ativar-estatisticas', async (req, res) => {
+    const { accessToken, wabas } = await wabasParaCusto();
+    const resultado = [];
+    for (const { origem, wabaId } of wabas) {
+        try {
+            await ativarEstatisticasTemplatesWhatsappCloud({ accessToken, wabaId });
+            resultado.push({ origem, ok: true });
+            console.log(`📊 Estatísticas de modelos ATIVADAS na WABA ${origem} (${wabaId}) pelo Painel.`);
+        } catch (e) {
+            resultado.push({ origem, ok: false, erro: e.message });
+        }
+    }
+    custosEnvioCache.clear();
+    res.json({ resultado });
 });
 
 app.get('/api/disparo-roteamento', async (req, res) => {

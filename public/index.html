@@ -207,7 +207,18 @@
             </div>
 
             <div class="card glass" style="margin-top:1.5rem">
-                <h3 style="margin-bottom:.3rem">🔀 Roteamento por Automação</h3>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:.3rem">
+                    <h3 style="margin:0">🔀 Roteamento por Automação</h3>
+                    <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+                        <span style="font-size:.75rem;color:var(--text-3)">💰 Custo de envio:</span>
+                        <div id="custos-envio-filtro" style="display:flex;gap:.3rem">
+                            <button type="button" class="btn-secondary custo-filtro-btn" data-periodo="dia" style="padding:.3rem .7rem;font-size:.75rem">Diário</button>
+                            <button type="button" class="btn-secondary custo-filtro-btn" data-periodo="semana" style="padding:.3rem .7rem;font-size:.75rem">Semanal</button>
+                            <button type="button" class="btn-secondary custo-filtro-btn" data-periodo="mes" style="padding:.3rem .7rem;font-size:.75rem">Mensal</button>
+                        </div>
+                    </div>
+                </div>
+                <div id="custos-envio-resumo" style="font-size:.75rem;color:var(--text-3);text-align:right;margin-bottom:.5rem"></div>
                 <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Escolha quais números de envio mandam as mensagens de cada Automação — a lista abaixo é a mesma de "Automação", atualiza sozinha quando você cria uma nova. Nenhum marcado = manda pelo número Principal. 1 marcado = tenta esse número primeiro (se falhar, cai pro Principal). 2+ marcados = revezam só entre eles.</p>
                 <div id="disparo-roteamento-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
 

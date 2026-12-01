@@ -247,9 +247,60 @@ async function listarTemplatesWhatsappCloud({ accessToken, wabaId } = {}) {
     if (!accessToken || !wabaId) throw new Error('WhatsApp Business API não configurado: falta o Token de Acesso ou o WABA ID (ver Configurações).');
     const resultado = await graphRequest('GET', `${wabaId}/message_templates`, {
         accessToken,
-        params: { fields: 'name,status,category,language,components', limit: 250 },
+        params: { fields: 'id,name,status,category,language,components', limit: 250 },
     });
     return resultado?.data || [];
+}
+
+// Custo REAL cobrado pela Meta por Template (template_analytics, dados diários
+// em UTC, até 90 dias pra trás). Só responde depois que as estatísticas de
+// modelos forem ativadas na WABA (ativarEstatisticasTemplatesWhatsappCloud).
+// A Meta aceita no máximo 10 template_ids por chamada. Devolve
+// Map(template_id → { custo, enviados, entregues }).
+async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { accessToken, wabaId } = {}) {
+    const porTemplate = new Map();
+    const somar = (p) => {
+        if (!p?.template_id) return;
+        const atual = porTemplate.get(String(p.template_id)) || { custo: 0, enviados: 0, entregues: 0 };
+        atual.enviados += Number(p.sent) || 0;
+        atual.entregues += Number(p.delivered) || 0;
+        atual.custo += Number((p.cost || []).find(c => c.type === 'amount_spent')?.value) || 0;
+        porTemplate.set(String(p.template_id), atual);
+    };
+    for (let i = 0; i < templateIds.length; i += 10) {
+        const lote = templateIds.slice(i, i + 10);
+        let after = null;
+        do {
+            const resultado = await graphRequest('GET', `${wabaId}/template_analytics`, {
+                accessToken,
+                params: {
+                    start: inicioUnix, end: fimUnix, granularity: 'DAILY',
+                    metric_types: 'COST,SENT,DELIVERED', template_ids: `[${lote.join(',')}]`,
+                    ...(after ? { after } : {}),
+                },
+            });
+            for (const bloco of resultado?.data || []) {
+                if (Array.isArray(bloco.data_points)) bloco.data_points.forEach(somar);
+                else somar(bloco);
+            }
+            after = resultado?.paging?.next ? resultado?.paging?.cursors?.after : null;
+        } while (after);
+    }
+    return porTemplate;
+}
+
+// Moeda da conta de cobrança da WABA (ex: "BRL", "USD") — o custo vem nela.
+async function moedaWabaWhatsappCloud({ accessToken, wabaId } = {}) {
+    const resultado = await graphRequest('GET', `${wabaId}`, { accessToken, params: { fields: 'currency' } });
+    return resultado?.currency || null;
+}
+
+// Liga as estatísticas de modelos na WABA. IRREVERSÍVEL do lado da Meta
+// ("Once confirmed, template analytics cannot be disabled") e passa a contar
+// cliques em botões de link — por isso só roda pelo botão do Painel, com
+// confirmação explícita. Só captura dali pra frente.
+async function ativarEstatisticasTemplatesWhatsappCloud({ accessToken, wabaId } = {}) {
+    return graphRequest('POST', `${wabaId}`, { accessToken, params: { is_enabled_for_insights: 'true' } });
 }
 
 // =====================================
@@ -368,6 +419,9 @@ module.exports = {
     enviarArquivoWhatsappCloud,
     criarTemplateWhatsappCloud,
     listarTemplatesWhatsappCloud,
+    custoTemplatesWhatsappCloud,
+    moedaWabaWhatsappCloud,
+    ativarEstatisticasTemplatesWhatsappCloud,
     copiarTemplateParaWabaWhatsappCloud,
     trocarCodigoPorAccessTokenWhatsappCloud,
     inscreverWebhookWabaWhatsappCloud,
