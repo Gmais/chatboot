@@ -2794,6 +2794,8 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
             receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, silencioso: comAtendente });
             return;
         }
+        // Imagem sem legenda: a IA confere se é o print de uma bioimpedância (em background; o resto segue igual).
+        if (tipo === 'image' && !texto && promessaMidia) talvezPrintBioimpedanciaSemLegenda({ numLimpo, nomeContato, promessaMidia });
         // Sem legenda nem transcrição não tem o que o robô responder — fica
         // só no Bate Papo pro atendente (mesmo comportamento do Principal).
         if (!texto) return;
@@ -13575,6 +13577,55 @@ async function tratarPedidoBioimpedancia({ numLimpo, texto, nomeContato }) {
     } catch (e) {
         console.error(`❌ Bioimpedância (${numLimpo}): ${e.message} — segue o fluxo normal.`);
         return false;
+    }
+}
+
+// Imagem sem legenda: a IA olha se é o print do resultado de uma balança de bioimpedância (Fitdays ou parecido).
+// Responde só SIM/NAO. Sem chave da Anthropic, recusa ou erro: não é (a imagem fica só no Bate Papo, como sempre).
+const MODELO_CLASSIFICA_BIOIMPEDANCIA = 'claude-opus-5-5';
+const PERGUNTA_BIOIMPEDANCIA = 'Esta imagem é um print (captura de tela) do resultado de uma balança de bioimpedância ou de um app de composição corporal (como o Fitdays), mostrando dados como peso, % de gordura, massa muscular, água corporal ou gordura visceral? Responda apenas SIM ou NAO.';
+async function imagemEhBioimpedancia(arquivo, mimeType) {
+    const config = { anthropic_api_key: (await db.get("SELECT valor FROM configuracoes WHERE chave = 'anthropic_api_key'"))?.valor };
+    const apiKey = await obterChaveAnthropic(config);
+    if (!apiKey) return false;
+    const workspaceId = process.env.ANTHROPIC_WORKSPACE_ID;
+    const client = new Anthropic({ apiKey, ...(workspaceId && { defaultHeaders: { 'anthropic-workspace-id': workspaceId } }) });
+    const parametros = {
+        model: MODELO_CLASSIFICA_BIOIMPEDANCIA,
+        max_tokens: 1024,
+        output_config: { effort: 'low' },
+        messages: [{
+            role: 'user',
+            content: [
+                { type: 'image', source: { type: 'base64', media_type: mimeType, data: fs.readFileSync(arquivo).toString('base64') } },
+                { type: 'text', text: PERGUNTA_BIOIMPEDANCIA },
+            ],
+        }],
+    };
+    let resposta;
+    try {
+        resposta = await client.beta.messages.create({ ...parametros, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+    } catch (e) {
+        if (!(e instanceof Anthropic.BadRequestError)) throw e;
+        resposta = await client.messages.create(parametros);
+    }
+    if (resposta.stop_reason === 'refusal') return false;
+    const texto = resposta.content.filter(b => b.type === 'text').map(b => b.text).join(' ');
+    return /^\s*sim(?![a-z])/i.test(texto);
+}
+
+async function talvezPrintBioimpedanciaSemLegenda({ numLimpo, nomeContato, promessaMidia }) {
+    try {
+        const mediaPath = await promessaMidia;
+        if (!mediaPath) return;
+        const arquivo = path.join(__dirname, 'public', mediaPath);
+        const mimeType = MIME_POR_EXTENSAO_IMAGEM[path.extname(arquivo).slice(1).toLowerCase()];
+        if (!mimeType || !(await imagemEhBioimpedancia(arquivo, mimeType))) return;
+        console.log(`📊 Imagem sem legenda de ${numLimpo} reconhecida pela IA como bioimpedância.`);
+        const comAtendente = !!(await db.get('SELECT 1 FROM conversas_humano WHERE telefone = ?', numLimpo));
+        await receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia: Promise.resolve(mediaPath), silencioso: comAtendente });
+    } catch (e) {
+        console.error(`❌ Bioimpedância (${numLimpo}): não consegui conferir a imagem sem legenda: ${e.message}`);
     }
 }
 
