@@ -13544,6 +13544,8 @@ async function responderFluxo(numLimpo, nomeContato, texto) {
 // na legenda, ou logo depois de escrever isso (o robô pede o print e espera 30 min). O print vai para a Agenda, ligado ao
 // cadastro com esse WhatsApp; a IA lê quando o professor abre a Nova Avaliação. Só API Oficial (como os outros fluxos).
 const PADRAO_BIOIMPEDANCIA = /bioimped|fit ?days/;
+// Legenda da imagem: aceita também "avaliação". Só vale para imagem, para não pegar mensagens de texto sobre agendar a avaliação.
+const PADRAO_LEGENDA_BIOIMPEDANCIA = /bioimped|fit ?days|avaliacao/;
 const BIOIMPEDANCIA_PEDIDO_VALIDADE_MS = 30 * 60 * 1000;
 const MIME_POR_EXTENSAO_IMAGEM = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const textoSemAcento = (t) => (t || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -13554,7 +13556,7 @@ async function tabelaPedidoBioimpedancia() {
 
 // Imagem recebida é o print da bioimpedância? Legenda com a palavra, ou pedido feito nos últimos 30 min.
 async function ehPrintBioimpedancia(numLimpo, legenda) {
-    if (PADRAO_BIOIMPEDANCIA.test(textoSemAcento(legenda))) return true;
+    if (PADRAO_LEGENDA_BIOIMPEDANCIA.test(textoSemAcento(legenda))) return true;
     try {
         await tabelaPedidoBioimpedancia();
         const p = await db.get('SELECT criado_em FROM bioimpedancia_pedido WHERE telefone = ?', numLimpo);
