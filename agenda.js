@@ -232,4 +232,38 @@ async function consultarAlunoNaAgenda(matricula) {
     return { cadastrado: true, nomeLogin: perfis[0].name, proxima: fmt(futuras[0]), ultimaRealizada: fmt(realizada) };
 }
 
-module.exports = { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda };
+// Print da bioimpedância (Fitdays) mandado pelo aluno no WhatsApp: grava no bucket privado "bioimpedancia" da Agenda e
+// registra para a próxima avaliação física do aluno (a IA lê o print quando o professor abre a Nova Avaliação).
+// O aluno é achado pelo WhatsApp do cadastro da Avaliação Física. Devolve { nome } ou null se nenhum cadastro tem o número
+// (aí o arquivo enviado é apagado). Erro com a mensagem da Agenda (ex.: limite de 5 prints por dia).
+const EXTENSAO_IMAGEM = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+async function enviarBioimpedanciaParaAgenda({ telefone, buffer, mimeType }) {
+    const ext = EXTENSAO_IMAGEM[mimeType];
+    if (!ext) throw new Error(`Formato de imagem não aceito (${mimeType}).`);
+    const token = await agendaLogin();
+    const caminho = `whatsapp/${String(telefone).replace(/\D/g, '')}/${Date.now()}.${ext}`;
+    const cabecalhos = { apikey: AGENDA_ANON_KEY, Authorization: `Bearer ${token}` };
+
+    const resUp = await fetch(`${AGENDA_SUPABASE_URL}/storage/v1/object/bioimpedancia/${caminho}`, {
+        method: 'POST',
+        headers: { ...cabecalhos, 'Content-Type': mimeType, 'x-upsert': 'false' },
+        body: buffer,
+    });
+    if (!resUp.ok) throw new Error(`Falha ao gravar o print na Agenda (HTTP ${resUp.status}): ${(await resUp.text()).slice(0, 200)}`);
+
+    const resRpc = await fetch(`${AGENDA_SUPABASE_URL}/rest/v1/rpc/chatboot_registrar_bioimpedancia`, {
+        method: 'POST',
+        headers: { ...cabecalhos, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ _whatsapp: String(telefone), _imagem_path: caminho }),
+    });
+    const corpo = await resRpc.json().catch(() => null);
+    if (!resRpc.ok || !corpo) {
+        // sem cadastro (null) ou recusado: o print não fica guardado à toa
+        await fetch(`${AGENDA_SUPABASE_URL}/storage/v1/object/bioimpedancia/${caminho}`, { method: 'DELETE', headers: cabecalhos }).catch(() => {});
+        if (!resRpc.ok) throw new Error(corpo?.message || `Falha ao registrar a bioimpedância na Agenda (HTTP ${resRpc.status}).`);
+        return null;
+    }
+    return { nome: corpo.nome || null };
+}
+
+module.exports = { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda };

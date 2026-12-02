@@ -96,7 +96,7 @@ const moment = require('moment-timezone');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
-const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda } = require('./agenda');
+const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda } = require('./agenda');
 
 // Descobre se um Template aprovado pela Meta REALMENTE tem um componente de
 // cabeçalho com imagem — sem isso, os 3 pontos que montam headerImageUrl (automação,
@@ -2786,8 +2786,14 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
             : (texto || (tipo === 'document' && midia.filename) || TIPO_LABEL_FALLBACK[tipo]);
         const idConversa = await salvarNaConversa(numLimpo, nomeContato, 'in', textoExibir, tipo, null, false, mediaPath, 'whatsapp_cloud', wamid);
         if (idConversa === null) return;
-        if (tipo !== 'audio') baixarMidiaCloudEAtualizarEmBackground(midia.id, idConversa, numLimpo);
+        const promessaMidia = tipo !== 'audio' ? baixarMidiaCloudEAtualizarEmBackground(midia.id, idConversa, numLimpo) : null;
         io.emit('message_in', { from: numLimpo, nome: nomeContato, text: textoExibir, ts: Date.now() });
+        // Print da bioimpedância (Fitdays): vai para a Agenda e o robô não responde a legenda.
+        if (tipo === 'image' && await ehPrintBioimpedancia(numLimpo, texto)) {
+            const comAtendente = !!(await db.get('SELECT 1 FROM conversas_humano WHERE telefone = ?', numLimpo));
+            receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, silencioso: comAtendente });
+            return;
+        }
         // Sem legenda nem transcrição não tem o que o robô responder — fica
         // só no Bate Papo pro atendente (mesmo comportamento do Principal).
         if (!texto) return;
@@ -2810,6 +2816,8 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
     if (await tratarRespostaArrobaRanking({ numLimpo, texto, nomeContato, silencioso: !!assumidaPorHumano })) return;
     // "Quer que te mande o link de pagamento?" → confirma nome e matrícula → gera o Pix no GymFit.
     if (!assumidaPorHumano && await tratarFluxoPagamentoPix({ numLimpo, texto, nomeContato })) return;
+    // "Vou mandar minha bioimpedância": pede o print do Fitdays (a próxima imagem vai para a Agenda).
+    if (!assumidaPorHumano && await tratarPedidoBioimpedancia({ numLimpo, texto, nomeContato })) return;
     // Ex-aluno que recebeu a mensagem de reativação: depois da conversa assentar, a IA registra negociação, tratativa e interesse no CRM do GymFit
     // (vale também quando uma atendente assumiu a conversa).
     agendarAnaliseReativacao(numLimpo);
@@ -7207,6 +7215,7 @@ async function responderMensagemPendenteAoLigarRobo(telefone) {
             if (await tratarRespostaAtualizacaoCadastral({ numLimpo: telefone, texto, nomeContato })) return;
             if (await tratarRespostaArrobaRanking({ numLimpo: telefone, texto, nomeContato })) return;
             if (await tratarFluxoPagamentoPix({ numLimpo: telefone, texto, nomeContato })) return;
+            if (await tratarPedidoBioimpedancia({ numLimpo: telefone, texto, nomeContato })) return;
         }
         await processarComoRobo({ body: texto }, telefone, texto.toLowerCase(), telefone, nomeContato, ult.canal);
     } finally {
@@ -12348,13 +12357,13 @@ async function salvarMidiaWhatsappCloud(mediaId) {
 // terminar bem, atualiza essa mesma linha em "conversas" e avisa o painel
 // pra trocar o selo de tipo pelo anexo de verdade na bolha já exibida.
 function baixarMidiaEAtualizarEmBackground(msg, idConversa, telefone) {
-    atualizarMidiaDaConversaEmBackground(baixarMidiaRecebida(msg), idConversa, telefone);
+    return atualizarMidiaDaConversaEmBackground(baixarMidiaRecebida(msg), idConversa, telefone);
 }
 
 // Mesma coisa pra mídia recebida pela API Oficial — só muda de onde o
 // arquivo vem (Graph API em vez do whatsapp-web.js).
 function baixarMidiaCloudEAtualizarEmBackground(mediaId, idConversa, telefone) {
-    atualizarMidiaDaConversaEmBackground(salvarMidiaWhatsappCloud(mediaId), idConversa, telefone);
+    return atualizarMidiaDaConversaEmBackground(salvarMidiaWhatsappCloud(mediaId), idConversa, telefone);
 }
 
 function atualizarMidiaDaConversaEmBackground(promessaMediaPath, idConversa, telefone) {
@@ -12367,6 +12376,8 @@ function atualizarMidiaDaConversaEmBackground(promessaMediaPath, idConversa, tel
         const linha = await db.get('SELECT tipo, texto, direcao, manual FROM conversas WHERE id = ?', idConversa);
         io.emit('midia_atualizada', { id: idConversa, telefone, media_path: mediaPath, ...linha });
     }).catch(e => console.error('Erro ao baixar mídia em background:', e.message));
+    // Quem precisa do arquivo (ex.: print da bioimpedância) espera o mesmo download, sem baixar de novo.
+    return promessaMediaPath;
 }
 
 // Quando o WhatsApp usa @lid (privacidade), resolve o número de telefone real.
@@ -13522,6 +13533,76 @@ async function enviarPixPeloChat({ canal, msg, numLimpo, telefoneReal, nomeConta
 async function responderFluxo(numLimpo, nomeContato, texto) {
     const sent = await enviarRespostaCanal('whatsapp_cloud', { body: '' }, numLimpo, texto);
     if (sent) await registrarMensagemEnviada(numLimpo, texto, nomeContato, idSerializado(sent), false, 'text', null, 'whatsapp_cloud');
+}
+
+// =====================================
+// BIOIMPEDÂNCIA (Fitdays) — o aluno manda o print no WhatsApp e ele vai para a Agenda de Avaliação Física
+// =====================================
+// O aluno sobe na balança da academia com o Fitdays no celular dele e manda o print aqui: com "bioimpedância" (ou "Fitdays")
+// na legenda, ou logo depois de escrever isso (o robô pede o print e espera 30 min). O print vai para a Agenda, ligado ao
+// cadastro com esse WhatsApp; a IA lê quando o professor abre a Nova Avaliação. Só API Oficial (como os outros fluxos).
+const PADRAO_BIOIMPEDANCIA = /bioimped|fit ?days/;
+const BIOIMPEDANCIA_PEDIDO_VALIDADE_MS = 30 * 60 * 1000;
+const MIME_POR_EXTENSAO_IMAGEM = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+const textoSemAcento = (t) => (t || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+async function tabelaPedidoBioimpedancia() {
+    await db.run('CREATE TABLE IF NOT EXISTS bioimpedancia_pedido (telefone TEXT PRIMARY KEY, criado_em TEXT NOT NULL)');
+}
+
+// Imagem recebida é o print da bioimpedância? Legenda com a palavra, ou pedido feito nos últimos 30 min.
+async function ehPrintBioimpedancia(numLimpo, legenda) {
+    if (PADRAO_BIOIMPEDANCIA.test(textoSemAcento(legenda))) return true;
+    try {
+        await tabelaPedidoBioimpedancia();
+        const p = await db.get('SELECT criado_em FROM bioimpedancia_pedido WHERE telefone = ?', numLimpo);
+        return !!p && Date.now() - Date.parse(p.criado_em) < BIOIMPEDANCIA_PEDIDO_VALIDADE_MS;
+    } catch (e) {
+        console.error('❌ Bioimpedância: falha ao conferir o pedido:', e.message);
+        return false;
+    }
+}
+
+// Texto falando da bioimpedância (sem ser pergunta): pede o print e marca que a próxima imagem é ele.
+async function tratarPedidoBioimpedancia({ numLimpo, texto, nomeContato }) {
+    try {
+        const n = textoSemAcento(texto);
+        if (!PADRAO_BIOIMPEDANCIA.test(n) || n.includes('?')) return false;
+        await tabelaPedidoBioimpedancia();
+        await db.run('INSERT OR REPLACE INTO bioimpedancia_pedido (telefone, criado_em) VALUES (?, ?)', [numLimpo, new Date().toISOString()]);
+        await responderFluxo(numLimpo, nomeContato, 'Pode mandar aqui o print do resultado da sua bioimpedância no Fitdays 📸 Eu passo para o professor usar na sua avaliação física.');
+        return true;
+    } catch (e) {
+        console.error(`❌ Bioimpedância (${numLimpo}): ${e.message} — segue o fluxo normal.`);
+        return false;
+    }
+}
+
+// Espera o download da imagem (o mesmo do Bate Papo), manda para a Agenda e responde ao aluno.
+async function receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, silencioso }) {
+    const responder = (t) => (silencioso ? Promise.resolve() : responderFluxo(numLimpo, nomeContato, t));
+    try {
+        const mediaPath = promessaMidia ? await promessaMidia : null;
+        if (!mediaPath) return void (await responder('Não consegui abrir a imagem 😕 Pode mandar o print de novo?'));
+        const arquivo = path.join(__dirname, 'public', mediaPath);
+        const mimeType = MIME_POR_EXTENSAO_IMAGEM[path.extname(arquivo).slice(1).toLowerCase()];
+        if (!mimeType) return void (await responder('Manda o print como imagem (foto da tela do Fitdays), por favor 📸'));
+        const r = await enviarBioimpedanciaParaAgenda({ telefone: numLimpo, buffer: fs.readFileSync(arquivo), mimeType });
+        await tabelaPedidoBioimpedancia();
+        await db.run('DELETE FROM bioimpedancia_pedido WHERE telefone = ?', numLimpo);
+        if (!r) {
+            console.log(`ℹ️ Bioimpedância (${numLimpo}): nenhum cadastro da Avaliação Física com esse WhatsApp.`);
+            return void (await responder('Não achei o seu cadastro da avaliação física com este número 😕 Você pode mandar o print pelo app do aluno (Avaliação Física → Enviar minha bioimpedância) ou falar com a recepção.'));
+        }
+        console.log(`📊 Bioimpedância de ${r.nome || numLimpo} recebida pelo WhatsApp (${numLimpo}) e enviada para a Agenda.`);
+        const primeiro = (r.nome || '').trim().split(' ')[0];
+        await responder(`Recebi o print da sua bioimpedância${primeiro ? `, ${primeiro}` : ''}! ✅ O professor vai usar na sua avaliação física.`);
+    } catch (e) {
+        console.error(`❌ Bioimpedância (${numLimpo}): ${e.message}`);
+        await responder(/5 prints/.test(e.message)
+            ? 'Você já mandou 5 prints hoje 🙂 Se precisar mandar outro, fale com o professor.'
+            : 'Não consegui registrar o print agora 😕 Tenta mandar de novo daqui a pouco, ou mande pelo app do aluno (Avaliação Física → Enviar minha bioimpedância).').catch(() => {});
+    }
 }
 
 // Aluno demonstrou interesse em agendar a avaliação física → sem enrolar: confere/cadastra o aluno na Agenda e
