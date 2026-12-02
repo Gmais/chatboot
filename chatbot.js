@@ -96,7 +96,7 @@ const moment = require('moment-timezone');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
-const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda } = require('./agenda');
+const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
 
 // Descobre se um Template aprovado pela Meta REALMENTE tem um componente de
 // cabeçalho com imagem — sem isso, os 3 pontos que montam headerImageUrl (automação,
@@ -2794,7 +2794,7 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
             receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, silencioso: comAtendente });
             return;
         }
-        // Imagem sem legenda: a IA confere se é o print de uma bioimpedância (em background; o resto segue igual).
+        // Imagem sem legenda de quem tem avaliação hoje: a IA confere se é o print de uma bioimpedância (em background; o resto segue igual).
         if (tipo === 'image' && !texto && promessaMidia) talvezPrintBioimpedanciaSemLegenda({ numLimpo, nomeContato, promessaMidia });
         // Sem legenda nem transcrição não tem o que o robô responder — fica
         // só no Bate Papo pro atendente (mesmo comportamento do Principal).
@@ -13582,7 +13582,7 @@ async function tratarPedidoBioimpedancia({ numLimpo, texto, nomeContato }) {
 
 // Imagem sem legenda: a IA olha se é o print do resultado de uma balança de bioimpedância (Fitdays ou parecido).
 // Responde só SIM/NAO. Sem chave da Anthropic, recusa ou erro: não é (a imagem fica só no Bate Papo, como sempre).
-const MODELO_CLASSIFICA_BIOIMPEDANCIA = 'claude-opus-5-5';
+const MODELO_CLASSIFICA_BIOIMPEDANCIA = 'claude-haiku-5-5'; // pergunta simples de sim/não: o modelo mais barato basta
 const PERGUNTA_BIOIMPEDANCIA = 'Esta imagem é um print (captura de tela) do resultado de uma balança de bioimpedância ou de um app de composição corporal (como o Fitdays), mostrando dados como peso, % de gordura, massa muscular, água corporal ou gordura visceral? Responda apenas SIM ou NAO.';
 async function imagemEhBioimpedancia(arquivo, mimeType) {
     const config = { anthropic_api_key: (await db.get("SELECT valor FROM configuracoes WHERE chave = 'anthropic_api_key'"))?.valor };
@@ -13602,20 +13602,29 @@ async function imagemEhBioimpedancia(arquivo, mimeType) {
             ],
         }],
     };
-    let resposta;
-    try {
-        resposta = await client.beta.messages.create({ ...parametros, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
-    } catch (e) {
-        if (!(e instanceof Anthropic.BadRequestError)) throw e;
-        resposta = await client.messages.create(parametros);
-    }
+    // Haiku não tem reenvio automático para outro modelo quando recusa: recusa conta como "não é".
+    const resposta = await client.messages.create(parametros);
     if (resposta.stop_reason === 'refusal') return false;
     const texto = resposta.content.filter(b => b.type === 'text').map(b => b.text).join(' ');
     return /^\s*sim(?![a-z])/i.test(texto);
 }
 
+// Avaliação física hoje? Guardado por 10 min por telefone: várias imagens seguidas do mesmo aluno não repetem a consulta.
+const avaliacaoHojeCache = new Map();
+async function temAvaliacaoHoje(numLimpo) {
+    const dia = moment.tz('America/Sao_Paulo').format('YYYY-MM-DD');
+    const c = avaliacaoHojeCache.get(numLimpo);
+    if (c && c.dia === dia && Date.now() - c.em < 10 * 60 * 1000) return c.tem;
+    const tem = await temAvaliacaoHojeNaAgenda(numLimpo);
+    avaliacaoHojeCache.set(numLimpo, { dia, em: Date.now(), tem });
+    return tem;
+}
+
+// Só quem tem avaliação física marcada HOJE passa pela IA: sem avaliação no dia, a imagem não tem relação com ela
+// (e a IA nem é chamada — o custo fica nas poucas imagens dos alunos do dia).
 async function talvezPrintBioimpedanciaSemLegenda({ numLimpo, nomeContato, promessaMidia }) {
     try {
+        if (!(await temAvaliacaoHoje(numLimpo))) return;
         const mediaPath = await promessaMidia;
         if (!mediaPath) return;
         const arquivo = path.join(__dirname, 'public', mediaPath);

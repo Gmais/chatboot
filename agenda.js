@@ -266,4 +266,17 @@ async function enviarBioimpedanciaParaAgenda({ telefone, buffer, mimeType }) {
     return { nome: corpo.nome || null };
 }
 
-module.exports = { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda };
+// O aluno com esse WhatsApp tem avaliação física hoje (não cancelada)? Pergunta à Agenda (chatboot_tem_avaliacao_hoje).
+async function temAvaliacaoHojeNaAgenda(telefone) {
+    const token = await agendaLogin();
+    const res = await fetch(`${AGENDA_SUPABASE_URL}/rest/v1/rpc/chatboot_tem_avaliacao_hoje`, {
+        method: 'POST',
+        headers: { apikey: AGENDA_ANON_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ _whatsapp: String(telefone) }),
+    });
+    const corpo = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(corpo?.message || `Falha ao consultar a agenda do dia (HTTP ${res.status}).`);
+    return corpo === true;
+}
+
+module.exports = { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda };
