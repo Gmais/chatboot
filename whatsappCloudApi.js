@@ -19,7 +19,8 @@ const GRAPH_REQUEST_TIMEOUT_MS = 20000;
 // Signup (ver trocarCodigoPorAccessTokenWhatsappCloud/inscreverWebhookWabaWhatsappCloud
 // abaixo), que precisa da v25.0 exigida por esse fluxo, sem mexer na versão
 // usada pelas chamadas já em produção.
-function graphRequest(method, path, { params, body, accessToken, version } = {}) {
+function graphRequest(method, path, { params, body, accessToken, version, timeoutMs } = {}) {
+    const limiteMs = timeoutMs || GRAPH_REQUEST_TIMEOUT_MS;
     const url = new URL(path, `https://graph.facebook.com/${version || GRAPH_API_VERSION}/`);
     Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
     if (accessToken) url.searchParams.set('access_token', accessToken);
@@ -28,7 +29,7 @@ function graphRequest(method, path, { params, body, accessToken, version } = {})
     return new Promise((resolve, reject) => {
         const req = https.request(url, {
             method,
-            timeout: GRAPH_REQUEST_TIMEOUT_MS,
+            timeout: limiteMs,
             headers: {
                 Accept: 'application/json',
                 ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
@@ -51,10 +52,30 @@ function graphRequest(method, path, { params, body, accessToken, version } = {})
             });
         });
         req.on('error', reject);
-        req.on('timeout', () => req.destroy(new Error(`Timeout de ${GRAPH_REQUEST_TIMEOUT_MS / 1000}s ao chamar a Graph API do WhatsApp Business`)));
+        req.on('timeout', () => req.destroy(new Error(`Timeout de ${limiteMs / 1000}s ao chamar a Graph API do WhatsApp Business`)));
         if (payload) req.write(payload);
         req.end();
     });
+}
+
+// Leitura (GET) de relatórios da Meta — custos, modelos, moeda. Essas consultas
+// são pesadas (30 dias de dados diários) e a conexão às vezes cai no meio
+// ("read ECONNRESET", timeout): tenta de novo até 2 vezes quando a falha é de
+// REDE. Erro devolvido pela própria Meta (tem .graph) não é repetido — repetir
+// não muda a resposta. Só pra GET: repetir um POST poderia duplicar um envio.
+const GRAPH_RELATORIO_TIMEOUT_MS = 45000;
+async function graphGetRelatorio(path, opcoes = {}) {
+    let ultimoErro;
+    for (let tentativa = 0; tentativa < 3; tentativa++) {
+        try {
+            return await graphRequest('GET', path, { timeoutMs: GRAPH_RELATORIO_TIMEOUT_MS, ...opcoes });
+        } catch (e) {
+            ultimoErro = e;
+            if (e.graph) throw e;
+            if (tentativa < 2) await new Promise(r => setTimeout(r, 1500 * (tentativa + 1)));
+        }
+    }
+    throw ultimoErro;
 }
 
 // Manda uma mensagem de texto livre pro contato (telefone em formato E.164
@@ -249,7 +270,7 @@ async function enviarArquivoWhatsappCloud(telefoneE164, { buffer, mimeType, nome
 // nesse fluxo, só dá pra saber perguntando).
 async function listarTemplatesWhatsappCloud({ accessToken, wabaId } = {}) {
     if (!accessToken || !wabaId) throw new Error('WhatsApp Business API não configurado: falta o Token de Acesso ou o WABA ID (ver Configurações).');
-    const resultado = await graphRequest('GET', `${wabaId}/message_templates`, {
+    const resultado = await graphGetRelatorio(`${wabaId}/message_templates`, {
         accessToken,
         params: { fields: 'id,name,status,category,language,components', limit: 250 },
     });
@@ -283,20 +304,29 @@ async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { a
     ];
     let formato = null;
     const consultar = async (params) => {
-        if (formato) return graphRequest('GET', `${wabaId}/template_analytics`, { accessToken, params: { ...params, ...formato } });
+        if (formato) return graphGetRelatorio(`${wabaId}/template_analytics`, { accessToken, params: { ...params, ...formato } });
         let ultimoErro;
         for (const f of formatos) {
             try {
-                const r = await graphRequest('GET', `${wabaId}/template_analytics`, { accessToken, params: { ...params, ...f } });
+                const r = await graphGetRelatorio(`${wabaId}/template_analytics`, { accessToken, params: { ...params, ...f } });
                 formato = f;
                 return r;
-            } catch (e) { ultimoErro = e; }
+            } catch (e) {
+                ultimoErro = e;
+                // Só tenta o próximo formato quando a Meta RECUSOU os parâmetros.
+                // Falha de rede/timeout não tem a ver com o formato — antes isso
+                // multiplicava cada timeout por 3 e a consulta do mês passava de 4 min.
+                if (!e.graph) throw e;
+            }
         }
         throw ultimoErro;
     };
+    const LIMITE_PAGINAS = 100;
     for (let i = 0; i < templateIds.length; i += 10) {
         const lote = templateIds.slice(i, i + 10);
         let after = null;
+        const cursoresVistos = new Set();
+        let paginas = 0;
         do {
             const resultado = await consultar({ start: inicioUnix, end: fimUnix, template_ids: `[${lote.join(',')}]`, ...(after ? { after } : {}) });
             for (const bloco of resultado?.data || []) {
@@ -304,6 +334,13 @@ async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { a
                 else somar(bloco);
             }
             after = resultado?.paging?.next ? resultado?.paging?.cursors?.after : null;
+            paginas++;
+            // Trava: cursor repetido (a página voltaria a ser somada) ou páginas
+            // demais — a Meta já devolveu cursor igual e o laço nunca terminava.
+            if (after && (cursoresVistos.has(after) || paginas >= LIMITE_PAGINAS)) {
+                throw new Error(`template_analytics: paginação da Meta não terminou (página ${paginas}, cursor repetido ou acima de ${LIMITE_PAGINAS}).`);
+            }
+            if (after) cursoresVistos.add(after);
         } while (after);
     }
     return porTemplate;
@@ -314,7 +351,7 @@ async function custoTemplatesWhatsappCloud(templateIds, inicioUnix, fimUnix, { a
 // libera template_analytics ("can not be performed on SMB business type").
 // Devolve { custo, volume, amostra }.
 async function custoTotalWabaWhatsappCloud(inicioUnix, fimUnix, { accessToken, wabaId } = {}) {
-    const resultado = await graphRequest('GET', `${wabaId}`, {
+    const resultado = await graphGetRelatorio(`${wabaId}`, {
         accessToken,
         params: { fields: `pricing_analytics.start(${inicioUnix}).end(${fimUnix}).granularity(DAILY).metric_types(["COST","VOLUME"])` },
     });
@@ -331,7 +368,7 @@ async function custoTotalWabaWhatsappCloud(inicioUnix, fimUnix, { accessToken, w
 
 // Moeda da conta de cobrança da WABA (ex: "BRL", "USD") — o custo vem nela.
 async function moedaWabaWhatsappCloud({ accessToken, wabaId } = {}) {
-    const resultado = await graphRequest('GET', `${wabaId}`, { accessToken, params: { fields: 'currency' } });
+    const resultado = await graphGetRelatorio(`${wabaId}`, { accessToken, params: { fields: 'currency' } });
     return resultado?.currency || null;
 }
 

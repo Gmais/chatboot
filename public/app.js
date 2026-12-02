@@ -155,7 +155,18 @@ socket.on('principal_desativado', () => {
     }
     setBadge('desativado');
     if (pairingSection) pairingSection.style.display = 'none';
+    mostrarPrincipalQr(false);
+    // Com o Principal desligado, automação sem número marcado não envia nada —
+    // redesenha o Roteamento pra mostrar o aviso "sem rota" nessas linhas.
+    renderDisparoRoteamentoLista();
 });
+
+// Bloco do número Principal (QR) no card "Canais de envio": só aparece quando
+// o pareamento está ativo (chegou QR ou conectou).
+function mostrarPrincipalQr(mostrar) {
+    const wrap = document.getElementById('principal-qr-wrap');
+    if (wrap) wrap.style.display = mostrar ? 'block' : 'none';
+}
 
 const pairingSection     = document.getElementById('pairing-section');
 const pairingCodeDisplay = document.getElementById('pairing-code-display');
@@ -164,6 +175,7 @@ const pairingPhone       = document.getElementById('pairing-phone');
 const btnPairing         = document.getElementById('btn-pairing');
 
 socket.on('qr', (qrDataUrl) => {
+    mostrarPrincipalQr(true);
     if (qrContainer) qrContainer.innerHTML = `<img src="${qrDataUrl}" alt="QR Code">`;
     if (statusText) statusText.textContent = '📲 Escaneie com o WhatsApp';
     setBadge('waiting');
@@ -172,6 +184,7 @@ socket.on('qr', (qrDataUrl) => {
 });
 
 socket.on('ready', () => {
+    mostrarPrincipalQr(true);
     if (qrContainer) qrContainer.innerHTML = `<div style="font-size:3.5rem;text-align:center">✅<br><span style="font-size:1rem;font-weight:600;color:#25D366">Conectado!</span></div>`;
     if (statusText) { statusText.textContent = 'WhatsApp Online'; statusText.style.color = 'var(--green)'; }
     setBadge('online');
@@ -516,23 +529,23 @@ loadNovosContatosChart();
 // =====================================
 // ESTATÍSTICAS (PAINEL DE CONTROLE)
 // =====================================
+// Período escolhido nos botões 7 / 30 / 90 dias do topo do painel.
+let dashPeriodoDias = 30;
+
+function escHtmlPainel(str) {
+    return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+const fmtNumPainel = n => Number(n || 0).toLocaleString('pt-BR');
+
 async function carregarEstatisticas() {
     const kpiGrid = document.getElementById('stats-kpi-grid');
     if (!kpiGrid) return;
-    const periodo = document.getElementById('stats-periodo')?.value || 30;
+    const periodo = dashPeriodoDias;
     const msgsChart = document.getElementById('stats-msgs-chart');
     const msgsEixo = document.getElementById('stats-msgs-eixo');
-    const statusLista = document.getElementById('stats-status-lista');
     const etiquetasLista = document.getElementById('stats-etiquetas-lista');
+    const etiquetasTotal = document.getElementById('stats-etiquetas-total');
     const automacaoLista = document.getElementById('stats-automacao-lista');
-    const iaCustoEl = document.getElementById('stats-ia-custo');
-    const iaChamadasEl = document.getElementById('stats-ia-chamadas');
-    const iaModelosEl = document.getElementById('stats-ia-modelos');
-    const conexaoDesconexoesEl = document.getElementById('stats-conexao-desconexoes');
-    const conexaoCrashesEl = document.getElementById('stats-conexao-crashes');
-    const conexaoWatchdogEl = document.getElementById('stats-conexao-watchdog');
-    const conexaoTravamentoEl = document.getElementById('stats-conexao-travamento');
-    const conexaoUltimaEl = document.getElementById('stats-conexao-ultima');
     const disparosTaxaEl = document.getElementById('stats-disparos-taxa');
     const disparosFalhasEl = document.getElementById('stats-disparos-falhas');
     const disparosErrosEl = document.getElementById('stats-disparos-erros');
@@ -540,29 +553,29 @@ async function carregarEstatisticas() {
     try {
         const res = await fetch(`/api/estatisticas?dias=${periodo}`);
         const s = await res.json();
+        if (!res.ok) throw new Error(s.error || 'Erro ao carregar estatísticas');
 
-        // ---- KPIs ----
+        // ---- Indicadores principais ----
         const tempoResp = s.atendimento.tempo_medio_resposta_min;
-        const tempoRespFmt = tempoResp < 60 ? `${tempoResp}min` : `${(tempoResp / 60).toFixed(1)}h`;
+        const tempoRespFmt = tempoResp < 60 ? `${tempoResp} min` : `${(tempoResp / 60).toFixed(1).replace('.', ',')} h`;
+        const semResposta = s.mensagens.nao_respondidas;
         const kpis = [
-            ['📥', 'green', 'Recebidas no período', s.mensagens.recebidas],
-            ['📤', 'blue',  'Enviadas no período', s.mensagens.enviadas],
-            ['🤖', 'green', 'Respostas automáticas', s.mensagens.respostas_automaticas],
-            ['🙋', 'blue',  'Respostas manuais', s.mensagens.respostas_manuais],
-            ['⏱️', 'amber', 'Tempo médio de resposta', tempoRespFmt],
-            ['⚠️', 'amber', 'Ainda sem resposta', s.mensagens.nao_respondidas],
-            ['👥', 'green', 'Novos contatos', s.contatos.novos_periodo],
-            ['😴', 'amber', 'Inativos (30 dias)', s.contatos.inativos_30d],
+            { icone: '📥', rotulo: 'Recebidas', valor: fmtNumPainel(s.mensagens.recebidas), sub: 'mensagens de contatos' },
+            { icone: '📤', rotulo: 'Enviadas', valor: fmtNumPainel(s.mensagens.enviadas), sub: `${fmtNumPainel(s.mensagens.respostas_automaticas)} pelo robô · ${fmtNumPainel(s.mensagens.respostas_manuais)} manuais` },
+            { icone: '⚠️', rotulo: 'Sem resposta', valor: fmtNumPainel(semResposta), sub: `${fmtNumPainel(s.atendimento.aguardando_humano)} aguardando atendente →`, alerta: semResposta > 0, ir: 'conversas-section' },
+            { icone: '⏱️', rotulo: 'Tempo médio de resposta', valor: tempoRespFmt, sub: 'da mensagem até a resposta' },
+            { icone: '👥', rotulo: 'Novos contatos', valor: fmtNumPainel(s.contatos.novos_periodo), sub: `${fmtNumPainel(s.contatos.inativos_30d)} sem falar há 30+ dias` },
+            { icone: '🧠', rotulo: 'Custo de IA (estimado)', valor: `US$ ${Number(s.ia.custo_estimado_usd || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: `${fmtNumPainel(s.ia.chamadas)} respostas da IA` },
         ];
-        kpiGrid.innerHTML = kpis.map(([icone, cor, label, valor]) => `
-            <div class="metric-card">
-                <div class="metric-icon ${cor}">${icone}</div>
-                <div class="metric-info">
-                    <span class="metric-label">${label}</span>
-                    <span class="metric-value" style="font-size:1.4rem">${valor}</span>
-                </div>
-            </div>
-        `).join('');
+        kpiGrid.innerHTML = kpis.map(k => {
+            const tag = k.ir ? 'button' : 'div';
+            const attrs = k.ir ? ` type="button" data-ir="${k.ir}" title="Abrir o Bate Papo ao Vivo"` : '';
+            return `<${tag} class="dash-kpi${k.alerta ? ' alerta' : ''}"${attrs}>
+                <span class="dash-kpi-rotulo"><span aria-hidden="true">${k.icone}</span>${k.rotulo}</span>
+                <span class="dash-kpi-valor">${k.valor}</span>
+                <span class="dash-kpi-sub">${k.sub}</span>
+            </${tag}>`;
+        }).join('');
 
         // ---- Gráfico: mensagens por dia (recebidas x enviadas) ----
         if (msgsChart) {
@@ -576,9 +589,9 @@ async function carregarEstatisticas() {
                 const alturaRec = Math.max(2, Math.round((d.recebidas / max) * 100));
                 const alturaEnv = Math.max(2, Math.round((d.enviadas / max) * 100));
                 const barRec = document.createElement('div');
-                barRec.style.cssText = `flex:1;height:${alturaRec}%;background:var(--green);border-radius:2px 2px 0 0;min-width:1px`;
+                barRec.style.cssText = `flex:1;height:${alturaRec}%;background:var(--green);border-radius:3px 3px 0 0;min-width:1px`;
                 const barEnv = document.createElement('div');
-                barEnv.style.cssText = `flex:1;height:${alturaEnv}%;background:var(--blue);border-radius:2px 2px 0 0;min-width:1px`;
+                barEnv.style.cssText = `flex:1;height:${alturaEnv}%;background:var(--blue);border-radius:3px 3px 0 0;min-width:1px`;
                 grupo.append(barRec, barEnv);
 
                 const dataFmt = new Date(d.data + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
@@ -604,105 +617,88 @@ async function carregarEstatisticas() {
             });
         }
 
-        // ---- Conversas por status ----
-        if (statusLista) {
-            const rotulos = { aberta: '🟢 Abertas', fechada: '⚪ Fechadas', aguardando: '🟡 Aguardando' };
-            const maxStatus = Math.max(1, ...s.atendimento.por_status.map(x => x.total));
-            statusLista.innerHTML = s.atendimento.por_status.map(x => `
-                <div>
-                    <div style="display:flex;justify-content:space-between;font-size:.85rem;margin-bottom:.3rem">
-                        <span style="color:var(--text-2)">${rotulos[x.status] || x.status}</span>
-                        <b style="color:var(--text-1)">${x.total}</b>
-                    </div>
-                    <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${(x.total / maxStatus) * 100}%"></div></div>
-                </div>
-            `).join('') + `
-                <div style="display:flex;justify-content:space-between;font-size:.8rem;color:var(--text-3);margin-top:.2rem;padding-top:.7rem;border-top:1px solid rgba(255,255,255,0.06)">
-                    <span>🙋 Aguardando humano agora</span><b style="color:var(--text-1)">${s.atendimento.aguardando_humano}</b>
-                </div>
-            `;
-        }
-
-        // ---- Contatos por etiqueta ----
-        if (etiquetasLista) {
-            const comEtiqueta = s.contatos.por_etiqueta.filter(e => e.total > 0);
-            const maxE = Math.max(1, ...comEtiqueta.map(e => e.total));
-            etiquetasLista.innerHTML = comEtiqueta.length
-                ? comEtiqueta.map(e => `
-                    <div style="display:flex;align-items:center;gap:.7rem">
-                        <span style="width:110px;font-size:.8rem;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0">${e.nome}</span>
-                        <div class="progress-bar-track" style="flex:1"><div class="progress-bar-fill" style="width:${(e.total / maxE) * 100}%;background:${e.cor}"></div></div>
-                        <b style="width:28px;text-align:right;font-size:.8rem;flex-shrink:0">${e.total}</b>
-                    </div>
-                `).join('')
-                : '<p style="color:var(--text-3);font-size:.85rem;text-align:center;padding:1rem 0">Nenhum contato etiquetado ainda.</p>';
-        }
-
-        // ---- Automações ----
+        // ---- Automações: quem está rodando agora em cima ----
         if (automacaoLista) {
-            automacaoLista.innerHTML = s.automacao.fluxos.length
-                ? s.automacao.fluxos.map(a => `
-                    <div style="display:flex;justify-content:space-between;align-items:center;padding:.5rem 0;border-bottom:1px solid rgba(255,255,255,0.05)">
-                        <div>
-                            <div style="font-size:.85rem;color:var(--text-1);font-weight:500">${a.nome}${!a.ativo ? ' <span style="color:var(--text-3);font-weight:400">(pausada)</span>' : ''}</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">${a.em_andamento} em andamento</div>
-                        </div>
-                        <b style="color:var(--green);font-size:.9rem">${a.concluidos_total}</b>
+            const fluxos = [...s.automacao.fluxos].sort((a, b) => (b.em_andamento - a.em_andamento) || (b.concluidos_total - a.concluidos_total));
+            automacaoLista.innerHTML = fluxos.length
+                ? fluxos.map(a => `
+                    <div class="dash-linha">
+                        <span class="dash-linha-nome">${escHtmlPainel(a.nome)}${!a.ativo ? ' <span class="dash-mini">(pausada)</span>' : ''}</span>
+                        <span class="dash-linha-valor"><b>${fmtNumPainel(a.em_andamento)}</b> <span class="dash-mini">· ${fmtNumPainel(a.concluidos_total)}</span></span>
                     </div>
                 `).join('')
-                : '<p style="color:var(--text-3);font-size:.85rem;text-align:center;padding:1rem 0">Nenhuma automação criada ainda.</p>';
+                : '<p class="dash-vazio">Nenhuma automação criada ainda.</p>';
         }
 
-        // ---- Custo de IA ----
-        if (iaCustoEl) iaCustoEl.textContent = `$${s.ia.custo_estimado_usd.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
-        if (iaChamadasEl) iaChamadasEl.textContent = s.ia.chamadas;
-        if (iaModelosEl) {
-            iaModelosEl.innerHTML = s.ia.por_modelo.length
-                ? s.ia.por_modelo.map(m => `
-                    <div style="display:flex;justify-content:space-between;font-size:.8rem;padding:.3rem 0;border-bottom:1px solid rgba(255,255,255,0.05)">
-                        <span style="color:var(--text-2)">${m.provedor === 'groq' ? '⚡' : '🟢'} ${m.modelo}</span>
-                        <span style="color:var(--text-3)">${m.chamadas}x ${m.custo_estimado_usd > 0 ? `· $${m.custo_estimado_usd.toFixed(4)}` : '· grátis'}</span>
-                    </div>
-                `).join('')
-                : '<p style="color:var(--text-3);font-size:.85rem;text-align:center;padding:.5rem 0">Nenhuma resposta de IA no período.</p>';
-        }
-
-        // ---- Conexão ----
-        if (conexaoDesconexoesEl) conexaoDesconexoesEl.textContent = s.conexao.desconexoes_periodo;
-        if (conexaoCrashesEl) conexaoCrashesEl.textContent = s.conexao.crashes_periodo;
-        if (conexaoWatchdogEl) conexaoWatchdogEl.textContent = s.conexao.watchdog_periodo;
-        if (conexaoTravamentoEl) conexaoTravamentoEl.textContent = s.conexao.travamentos_silenciosos_periodo;
-        if (conexaoUltimaEl) {
-            const u = s.conexao.ultima_desconexao;
-            const ROTULO_TIPO = { crash: 'crash', runtime_watchdog: 'watchdog (sessão travada)', possivel_travamento: 'travamento silencioso (sem mensagens)' };
-            conexaoUltimaEl.textContent = u
-                ? `Última: ${ROTULO_TIPO[u.tipo] || 'desconexão'} em ${new Date(u.ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${u.motivo ? ` — ${u.motivo}` : ''}`
-                : 'Sem desconexões registradas.';
-        }
-
-        // ---- Disparos ----
+        // ---- Entrega dos disparos ----
         if (disparosTaxaEl) {
             disparosTaxaEl.textContent = `${s.disparos.taxa_entrega_pct}%`;
             disparosTaxaEl.style.color = s.disparos.taxa_entrega_pct >= 90 ? 'var(--green)' : (s.disparos.taxa_entrega_pct >= 70 ? 'var(--amber)' : 'var(--red)');
         }
-        if (disparosFalhasEl) disparosFalhasEl.textContent = s.disparos.falhas_periodo;
+        if (disparosFalhasEl) {
+            disparosFalhasEl.textContent = fmtNumPainel(s.disparos.falhas_periodo);
+            disparosFalhasEl.style.color = s.disparos.falhas_periodo > 0 ? 'var(--amber)' : 'var(--text-1)';
+        }
         if (disparosErrosEl) {
             disparosErrosEl.innerHTML = s.disparos.principais_erros.length
-                ? s.disparos.principais_erros.map(e => `
-                    <div style="display:flex;justify-content:space-between;font-size:.78rem;color:var(--text-2)">
-                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%">${e.erro}</span>
-                        <b style="color:var(--text-3)">${e.n}</b>
+                ? s.disparos.principais_erros.slice(0, 4).map(e => `
+                    <div class="dash-linha">
+                        <span class="dash-linha-nome" title="${escHtmlPainel(e.erro)}">${escHtmlPainel(e.erro)}</span>
+                        <b class="dash-linha-valor">${fmtNumPainel(e.n)}</b>
                     </div>
                 `).join('')
-                : '<p style="color:var(--text-3);font-size:.85rem;text-align:center;padding:.5rem 0">Nenhuma falha no período.</p>';
+                : '<p class="dash-vazio">Nenhuma falha no período.</p>';
+        }
+
+        // ---- Contatos por etiqueta (maiores primeiro) ----
+        if (etiquetasLista) {
+            const comEtiqueta = s.contatos.por_etiqueta.filter(e => e.total > 0).sort((a, b) => b.total - a.total);
+            const maxE = Math.max(1, ...comEtiqueta.map(e => e.total));
+            if (etiquetasTotal) etiquetasTotal.textContent = comEtiqueta.length ? `${comEtiqueta.length} em uso` : '';
+            etiquetasLista.innerHTML = comEtiqueta.length
+                ? comEtiqueta.map(e => `
+                    <div class="dash-etiqueta">
+                        <span class="dash-etiqueta-nome" title="${escHtmlPainel(e.nome)}">${escHtmlPainel(e.nome)}</span>
+                        <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${(e.total / maxE) * 100}%;background:${escHtmlPainel(e.cor)}"></div></div>
+                        <b>${fmtNumPainel(e.total)}</b>
+                    </div>
+                `).join('')
+                : '<p class="dash-vazio">Nenhum contato etiquetado ainda.</p>';
         }
     } catch (e) {
         console.error('Erro ao carregar estatísticas', e);
-        kpiGrid.innerHTML = '<p style="color:var(--text-3);text-align:center;padding:1rem;grid-column:1/-1">Erro ao carregar estatísticas.</p>';
+        kpiGrid.innerHTML = '<p class="dash-vazio" style="grid-column:1/-1">Erro ao carregar estatísticas.</p>';
     }
 }
 
-document.getElementById('stats-periodo')?.addEventListener('change', carregarEstatisticas);
+document.getElementById('dash-periodo')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-dias]');
+    if (!btn || Number(btn.dataset.dias) === dashPeriodoDias) return;
+    dashPeriodoDias = Number(btn.dataset.dias);
+    document.querySelectorAll('#dash-periodo button').forEach(b => b.classList.toggle('ativo', b === btn));
+    carregarEstatisticas();
+});
+
+// Indicador "Sem resposta" leva direto pro Bate Papo ao Vivo.
+document.getElementById('stats-kpi-grid')?.addEventListener('click', (e) => {
+    const alvo = e.target.closest('[data-ir]');
+    if (alvo) document.querySelector(`.nav-btn[data-target="${alvo.dataset.ir}"]`)?.click();
+});
+
+// Abas do card Roteamento e custos (Automações / Mensagens Personalizadas),
+// lembradas por navegador.
+function mostrarAbaRoteamento(aba) {
+    if (!document.querySelector(`.roteamento-aba[data-aba="${aba}"]`)) return;
+    document.querySelectorAll('#roteamento-abas button[data-aba]').forEach(b => b.classList.toggle('ativo', b.dataset.aba === aba));
+    document.querySelectorAll('.roteamento-aba').forEach(p => { p.hidden = p.dataset.aba !== aba; });
+    try { localStorage.setItem('painel_aba_roteamento', aba); } catch (_) { }
+}
+document.getElementById('roteamento-abas')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-aba]');
+    if (btn) mostrarAbaRoteamento(btn.dataset.aba);
+});
+try { const abaSalva = localStorage.getItem('painel_aba_roteamento'); if (abaSalva) mostrarAbaRoteamento(abaSalva); } catch (_) { }
+
 carregarEstatisticas();
 
 // =====================================
@@ -1228,6 +1224,14 @@ async function loadCoexConfig() {
         const res = await fetch('/api/whatsapp-cloud/coex');
         const coex = await res.json();
         coexAtiva = !!coex.ativa;
+        const painelCoex = document.getElementById('painel-coex-status');
+        if (painelCoex) {
+            const numeroCoex = coex.display_phone_number || (coex.phone_number_id ? `ID ${coex.phone_number_id}` : 'nenhum número detectado');
+            painelCoex.textContent = coexAtiva
+                ? `● Ativa — ${numeroCoex}${coex.contatos ? ` · ${coex.contatos} contato(s)` : ''}`
+                : '● Desativada (ative em Configurações)';
+            painelCoex.style.color = coexAtiva ? 'var(--green)' : 'var(--text-3)';
+        }
         if (coexStatusSpan && btnCoexToggle) {
             const numero = coex.display_phone_number || (coex.phone_number_id ? `ID ${coex.phone_number_id}` : 'nenhum número detectado ainda');
             coexStatusSpan.innerHTML = `${coexAtiva ? '🟢 Ativa' : '🔴 Desativada'} — ${numero}${coex.contatos ? ` · ${coex.contatos} contato(s)` : ''}`;
@@ -3292,7 +3296,11 @@ function renderCustosEnvioResumo() {
         let valorCoex;
         try { valorCoex = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: coex.moeda || custosEnvioDados.moeda || 'BRL' }).format(coex.custo || 0); }
         catch (_) { valorCoex = (coex.custo || 0).toFixed(2); }
-        html += `<div style="margin-top:.15rem">+ Coexistência (celular): <strong style="color:var(--amber)">${valorCoex}</strong> · ${coex.volume || 0} mensagens cobradas <span title="Conta do WhatsApp Business App: a Meta só informa o total do número, sem separar por modelo">(total, sem divisão por modelo)</span></div>`;
+        html += `<div style="margin-top:.15rem">+ Coexistência (celular): <strong style="color:var(--amber)">${valorCoex}</strong> · ${coex.volume || 0} mensagens no período <span title="Conta do WhatsApp Business App: a Meta só informa o total do número, sem separar por modelo. Mensagem com custo 0 é gratuita (ex: conversa iniciada pelo cliente).">(total do número, sem divisão por modelo)</span></div>`;
+    }
+    if (custosEnvioDados.desatualizado) {
+        const hora = new Date(custosEnvioDados.atualizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        html += `<div style="color:var(--amber);margin-top:.15rem" title="${String(custosEnvioDados.erro_atualizacao || '').replace(/"/g, '&quot;').replace(/</g, '&lt;')}">⚠️ A Meta não respondeu na última consulta — mostrando os valores de ${hora}.</div>`;
     }
     for (const aviso of custosEnvioDados.avisos || []) html += `<div style="margin-top:.15rem">ℹ️ ${String(aviso).replace(/</g, '&lt;')}</div>`;
     if (erros.length) {
@@ -3359,7 +3367,7 @@ function valorContadorEnvios(chave) {
 // Usada tanto na montagem da lista quanto na atualização, pra nunca sumir o número
 // quando a lista é redesenhada (ex: ao marcar um checkbox).
 function htmlContadorEnvios(chave) {
-    const estilo = 'min-width:110px;text-align:right;font-size:.8rem;white-space:nowrap';
+    const estilo = 'min-width:78px;text-align:right;font-size:.8rem;white-space:nowrap';
     let miolo;
     if (!contadorEnviosDados) miolo = '<span style="color:var(--text-3)">…</span>';
     else if (contadorEnviosDados.erro) miolo = '<span style="color:var(--text-3)" title="Não foi possível contar os envios agora">—</span>';
@@ -3470,16 +3478,15 @@ function renderDisparoNumerosLista() {
         if (n.tipo === 'cloud_api') {
             const online = n.status === 'connected';
             return `
-                <div class="disparo-numero-row" data-id="${n.id}" style="display:flex;align-items:center;gap:.7rem;padding:.6rem;background:rgba(255,255,255,0.03);border-radius:8px;flex-wrap:wrap">
-                    <div style="flex:1;min-width:140px">
-                        <div style="font-size:.88rem;color:var(--text-1);font-weight:500">🟢 ${n.nome}</div>
-                        <div style="font-size:.75rem;color:${online ? 'var(--green)' : 'var(--text-3)'}">● ${online ? `Online${n.numeroConectado ? ` (${n.numeroConectado})` : ''}` : 'Não configurado — veja em Configurações'}</div>
-                        <label style="display:flex;align-items:center;gap:.4rem;margin-top:.5rem;cursor:pointer;font-size:.8rem;color:var(--text-2)">
-                            <input type="checkbox" class="chk-disparo-numero-bate-papo" data-id="${n.id}" ${n.bate_papo_fallback ? 'checked' : ''} style="accent-color:var(--green)">
-                            Habilitar a API como Bate Papo
-                        </label>
-                        <div style="font-size:.72rem;color:var(--text-3);margin-top:.15rem">Se o número Principal cair, usa essa API pra continuar respondendo os contatos.</div>
+                <div class="dash-canal disparo-numero-row" data-id="${n.id}">
+                    <div>
+                        <div class="dash-canal-nome">☁️ ${n.nome}</div>
+                        <div class="dash-canal-status" style="color:${online ? 'var(--green)' : 'var(--text-3)'}">● ${online ? 'Conectada' : 'Não configurada — veja em Configurações'}</div>
                     </div>
+                    <label class="dash-canal-opcao" title="Com o número Principal fora do ar, o Bate Papo ao Vivo responde os contatos pela API Oficial">
+                        <input type="checkbox" class="chk-disparo-numero-bate-papo" data-id="${n.id}" ${n.bate_papo_fallback ? 'checked' : ''} style="accent-color:var(--green)">
+                        Bate Papo pela API
+                    </label>
                 </div>
             `;
         }
@@ -3551,6 +3558,13 @@ function ordenarPorCustoENome(lista, custoDe, nomeDe) {
     return [...lista].sort((a, b) => (custoDe(b) - custoDe(a)) || String(nomeDe(a)).localeCompare(String(nomeDe(b)), 'pt-BR', { sensitivity: 'base' }));
 }
 
+// Sem número marcado a automação sai pelo Principal; com ele desligado
+// (pareamento via QR desativado), nada é enviado — avisa na linha.
+function chipSemRota(selecionados) {
+    if (selecionados.length > 0 || currentBadgeState !== 'desativado') return '';
+    return ' <span class="dash-chip-alerta" title="Nenhum número marcado: sairia pelo número Principal, que está desligado. Marque a API Oficial ou a Coexistência.">⚠️ sem rota</span>';
+}
+
 function renderDisparoRoteamentoLista() {
     renderRoteamentoMensagensLista();
     if (!disparoRoteamentoLista) return;
@@ -3573,7 +3587,7 @@ function renderDisparoRoteamentoLista() {
             <div class="disparo-roteamento-row" data-campanha="${chave}" style="display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.5rem 0;border-bottom:1px solid rgba(255,255,255,0.05)">
                 <span style="min-width:220px;font-size:.85rem;color:var(--text-1)">
                     <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${a.etiqueta_cor || 'var(--text-3)'};margin-right:.4rem"></span>
-                    ${a.nome}${!a.ativo ? ' <span style="color:var(--text-3);font-size:.72rem">(pausada)</span>' : ''}
+                    ${a.nome}${!a.ativo ? ' <span style="color:var(--text-3);font-size:.72rem">(pausada)</span>' : ''}${chipSemRota(selecionados)}
                 </span>
                 <div style="display:flex;gap:.8rem;flex-wrap:wrap">
                     ${disparoNumerosCache.map(n => `
@@ -3730,11 +3744,26 @@ function aplicarAlertaGastos(status, preencherCampos = false) {
     if (!alertaGastosStatus) return;
     alertaGastosStatus.innerHTML = ['dia', 'semana', 'mes'].map(p => {
         const s = status.periodos[p] || {};
-        if (!s.limite) return `<span>${ROTULO_PERIODO_ALERTA[p]}: sem limite</span>`;
-        if (s.erro) return `<span style="color:var(--red)">${ROTULO_PERIODO_ALERTA[p]}: erro ao consultar (${String(s.erro).replace(/</g, '&lt;')})</span>`;
+        const rotulo = ROTULO_PERIODO_ALERTA[p];
+        if (!s.limite) return `<div class="dash-gasto"><div class="dash-gasto-topo"><span>${rotulo}</span><span class="dash-mini">sem limite</span></div></div>`;
+        if (s.erro) return `<div class="dash-gasto"><div class="dash-gasto-topo"><span>${rotulo}</span><span style="color:var(--red)" title="${String(s.erro).replace(/"/g, '&quot;').replace(/</g, '&lt;')}">erro ao consultar</span></div></div>`;
         const pct = Math.round((s.gasto / s.limite) * 100);
         const cor = s.atingido ? '#ff2d55' : (pct >= 80 ? 'var(--amber)' : 'var(--green)');
-        return `<span>${ROTULO_PERIODO_ALERTA[p]}: <strong style="color:${cor}">${formatarMoedaAlerta(s.gasto, status.moeda)}</strong> de ${formatarMoedaAlerta(s.limite, status.moeda)} (${pct}%)${s.atingido ? (p === 'dia' ? ' <strong style="color:#ff2d55">🚨 LIMITE ATINGIDO</strong>' : ' <strong style="color:var(--amber)">limite atingido</strong>') : ''}</span>`;
+        let aviso = s.atingido
+            ? `<span style="color:${p === 'dia' ? '#ff2d55' : 'var(--amber)'};font-weight:700">${p === 'dia' ? '🚨 limite diário atingido' : 'limite atingido'} · ${pct}%</span>`
+            : `${pct}% do limite`;
+        if (s.fonte === 'modelos') aviso += ' · <span title="O total da conta não veio da Meta nessa consulta: o valor soma só os modelos ligados a mensagens do BotPro e pode estar abaixo do real.">parcial</span>';
+        if (s.desatualizado && s.atualizado_em) aviso += ` · <span style="color:var(--amber)" title="A Meta não respondeu na última consulta">valor das ${new Date(s.atualizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>`;
+        return `
+            <div class="dash-gasto">
+                <div class="dash-gasto-topo">
+                    <span>${rotulo}</span>
+                    <span><strong style="color:${cor}">${formatarMoedaAlerta(s.gasto, status.moeda)}</strong> <span class="dash-mini">de ${formatarMoedaAlerta(s.limite, status.moeda)}</span></span>
+                </div>
+                <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${Math.min(100, pct)}%;background:${cor}"></div></div>
+                <div class="dash-mini">${aviso}</div>
+            </div>
+        `;
     }).join('');
 }
 

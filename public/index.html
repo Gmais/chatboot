@@ -126,109 +126,115 @@
         <!-- ===================== DASHBOARD ===================== -->
         <div id="dashboard-section" class="page-section hidden">
 
-            <!-- Métricas -->
-            <div class="metric-grid">
-                <div class="metric-card">
-                    <div class="metric-icon green">📥</div>
-                    <div class="metric-info">
-                        <span class="metric-label">Mensagens Recebidas</span>
-                        <span class="metric-value" id="msg-received">0</span>
-                    </div>
-                </div>
-                <div class="metric-card">
-                    <div class="metric-icon blue">📤</div>
-                    <div class="metric-info">
-                        <span class="metric-label">Mensagens Enviadas</span>
-                        <span class="metric-value" id="msg-sent">0</span>
-                    </div>
-                </div>
-                <div class="metric-card">
-                    <div class="metric-icon amber">👥</div>
-                    <div class="metric-info">
-                        <span class="metric-label">Leads Capturados</span>
-                        <span class="metric-value" id="leads-count">0</span>
-                    </div>
+            <!-- Período das estatísticas -->
+            <div class="dash-toolbar">
+                <p class="dash-subtitle">Atendimento, envios e gastos no período escolhido.</p>
+                <div class="dash-segmented" id="dash-periodo" role="group" aria-label="Período das estatísticas">
+                    <button type="button" data-dias="7">7 dias</button>
+                    <button type="button" data-dias="30" class="ativo">30 dias</button>
+                    <button type="button" data-dias="90">90 dias</button>
                 </div>
             </div>
 
-            <!-- Novos Contatos por Dia -->
-            <div class="card glass" style="margin-bottom:1.5rem">
-                <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.2rem">
-                    <h3 style="margin-bottom:0">📈 Novos Contatos</h3>
-                    <span id="novos-contatos-total" style="font-size:.85rem;color:var(--text-2);font-weight:600"></span>
-                </div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:1.2rem">Pessoas que falaram com o robô pela primeira vez, últimos 14 dias</p>
-                <div id="novos-contatos-chart" style="display:flex;align-items:flex-end;gap:4px;height:120px"></div>
-                <div id="novos-contatos-eixo" style="display:flex;gap:4px;margin-top:.4rem"></div>
+            <!-- Indicadores principais -->
+            <div class="dash-kpis" id="stats-kpi-grid">
+                <p class="dash-vazio" style="grid-column:1/-1">Carregando...</p>
             </div>
 
-            <!-- QR Code -->
-            <div class="cards-grid">
+            <!-- Mensagens por dia + Gastos com a Meta -->
+            <div class="dash-grid-2">
                 <div class="card glass">
-                    <h3>Status de Conexão</h3>
-                    <div class="connection-status">
-                        <div id="qr-container" class="qr-box">
-                            <span>⏳ Iniciando...</span>
+                    <div class="dash-card-titulo">
+                        <h3>💬 Mensagens por dia</h3>
+                        <div class="dash-legenda">
+                            <span><i style="background:var(--green)"></i>Recebidas</span>
+                            <span><i style="background:var(--blue)"></i>Enviadas</span>
                         </div>
-                        <p id="status-text" class="status-text">Iniciando sistema...</p>
                     </div>
+                    <div id="stats-msgs-chart" style="display:flex;align-items:flex-end;gap:3px;height:170px"></div>
+                    <div id="stats-msgs-eixo" style="display:flex;gap:3px;margin-top:.4rem"></div>
+                </div>
 
-                    <!-- Pareamento por código -->
-                    <div id="pairing-section" style="display:none;margin-top:1.2rem;padding-top:1.2rem;border-top:1px solid rgba(255,255,255,0.07)">
-                        <p style="font-size:.8rem;color:var(--text-3);text-align:center;margin-bottom:.8rem">Problema com o QR? Conecte pelo número:</p>
-                        <div style="display:flex;gap:.5rem">
-                            <input id="pairing-phone" type="tel" placeholder="Ex: 5542999222857"
-                                style="flex:1;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.6rem .9rem;color:var(--text-1);font-size:.85rem">
-                            <button id="btn-pairing" class="btn-primary" style="padding:.6rem 1rem;font-size:.8rem;white-space:nowrap">Gerar código</button>
+                <div class="card glass" id="alerta-gastos-card">
+                    <div class="dash-card-titulo"><h3>💰 Gastos com a Meta</h3></div>
+                    <p class="dash-ajuda">Custo real da API Oficial. O menu fica vermelho quando o limite <strong>diário</strong> é atingido.</p>
+                    <div id="alerta-gastos-status" class="dash-gastos"><p class="dash-vazio">Consultando a Meta…</p></div>
+                    <details class="dash-limites">
+                        <summary>Definir limites</summary>
+                        <div class="dash-limites-campos">
+                            <label>Diário (<span class="alerta-gastos-moeda">USD</span>)
+                                <input type="number" min="0" step="0.01" id="alerta-gasto-dia" placeholder="sem limite">
+                            </label>
+                            <label>Semanal (<span class="alerta-gastos-moeda">USD</span>)
+                                <input type="number" min="0" step="0.01" id="alerta-gasto-semana" placeholder="sem limite">
+                            </label>
+                            <label>Mensal (<span class="alerta-gastos-moeda">USD</span>)
+                                <input type="number" min="0" step="0.01" id="alerta-gasto-mes" placeholder="sem limite">
+                            </label>
                         </div>
-                        <div id="pairing-code-display" style="display:none;margin-top:1rem;text-align:center">
-                            <p style="font-size:.75rem;color:var(--text-3);margin-bottom:.4rem">Digite este código no WhatsApp → Dispositivos vinculados → Vincular com número de telefone:</p>
-                            <div id="pairing-code-value" style="font-size:2rem;font-weight:800;letter-spacing:.3rem;color:var(--green);font-family:monospace"></div>
+                        <button type="button" class="btn-primary" id="btn-alerta-gastos-salvar" style="width:100%;margin-top:.7rem;padding:.5rem 1rem;font-size:.82rem">💾 Salvar limites</button>
+                    </details>
+                </div>
+            </div>
+
+            <!-- Canais + Automações + Entrega -->
+            <div class="dash-grid-3">
+                <div class="card glass">
+                    <div class="dash-card-titulo"><h3>📶 Canais de envio</h3></div>
+                    <div id="disparo-numeros-lista" class="dash-lista"></div>
+                    <div class="dash-canal">
+                        <div>
+                            <div class="dash-canal-nome">📱 WhatsApp Coexistência (celular)</div>
+                            <div class="dash-canal-status" id="painel-coex-status">Carregando...</div>
+                        </div>
+                    </div>
+                    <!-- Número Principal (QR): só aparece se o pareamento for reativado -->
+                    <div id="principal-qr-wrap" style="display:none;margin-top:.8rem;padding-top:.8rem;border-top:1px solid rgba(255,255,255,0.06)">
+                        <div class="dash-canal-nome" style="margin-bottom:.6rem">Número Principal (QR)</div>
+                        <div class="connection-status">
+                            <div id="qr-container" class="qr-box"><span>⏳ Iniciando...</span></div>
+                            <p id="status-text" class="status-text">Iniciando sistema...</p>
+                        </div>
+                        <div id="pairing-section" style="display:none;margin-top:1rem">
+                            <p style="font-size:.78rem;color:var(--text-3);text-align:center;margin-bottom:.6rem">Problema com o QR? Conecte pelo número:</p>
+                            <div style="display:flex;gap:.5rem">
+                                <input id="pairing-phone" type="tel" placeholder="Ex: 5542999222857"
+                                    style="flex:1;min-width:0;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.55rem .8rem;color:var(--text-1);font-size:.85rem">
+                                <button id="btn-pairing" class="btn-primary" style="padding:.55rem .9rem;font-size:.8rem;white-space:nowrap">Gerar código</button>
+                            </div>
+                            <div id="pairing-code-display" style="display:none;margin-top:.8rem;text-align:center">
+                                <p style="font-size:.72rem;color:var(--text-3);margin-bottom:.4rem">Digite no WhatsApp → Dispositivos vinculados → Vincular com número:</p>
+                                <div id="pairing-code-value" style="font-size:1.8rem;font-weight:800;letter-spacing:.3rem;color:var(--green);font-family:monospace"></div>
+                            </div>
                         </div>
                     </div>
                 </div>
 
                 <div class="card glass">
-                    <h3>Atividade Recente</h3>
-                    <div id="activity-feed" style="display:flex;flex-direction:column;gap:.6rem">
-                        <p style="color:var(--text-3);font-size:.85rem;text-align:center;padding:2rem 0">Nenhuma atividade ainda...</p>
+                    <div class="dash-card-titulo"><h3>🤖 Automações</h3><span class="dash-mini">em andamento · concluídos</span></div>
+                    <div id="stats-automacao-lista" class="dash-lista dash-rolagem"></div>
+                </div>
+
+                <div class="card glass">
+                    <div class="dash-card-titulo"><h3>📨 Entrega dos disparos</h3></div>
+                    <div class="dash-numeros">
+                        <div><div class="dash-numero" id="stats-disparos-taxa">—</div><div class="dash-mini">taxa de entrega</div></div>
+                        <div><div class="dash-numero" id="stats-disparos-falhas">—</div><div class="dash-mini">falhas no período</div></div>
                     </div>
+                    <div id="stats-disparos-erros" class="dash-lista"></div>
                 </div>
             </div>
 
-            <div class="card glass" style="margin-top:1.5rem">
-                <h3 style="margin-bottom:.3rem">📶 Números de Envio (Disparo)</h3>
-                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Números extras, dedicados só a mandar Disparos — <strong>nunca respondem clientes</strong>. Isso tira do número principal o risco de ser bloqueado por alto volume de envio.</p>
-                <div id="disparo-numeros-lista" style="display:flex;flex-direction:column;gap:.5rem;margin-bottom:1rem"></div>
-                <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
-                    <input type="text" id="disparo-numero-nome" placeholder="Nome pra identificar (ex: Chip 2)" style="flex:1;min-width:200px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.55rem .8rem;color:var(--text-1);font-size:.85rem">
-                    <button type="button" class="btn-primary" id="btn-disparo-numero-adicionar" style="padding:.55rem 1rem;font-size:.85rem">➕ Adicionar Número</button>
-                </div>
-            </div>
-
-            <div class="card glass" id="alerta-gastos-card" style="margin-top:1.5rem">
-                <h3 style="margin-bottom:.3rem">🚨 Alerta de Gastos</h3>
-                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Limite de gasto com mensagens na Meta (custo real da conta da API Oficial). Quando o limite <strong>diário</strong> for atingido, o <strong>Painel de Controle</strong> no menu fica vermelho piscando; semanal e mensal são só acompanhamento. Deixe em branco o período que não quiser vigiar.</p>
-                <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-end">
-                    <label style="display:flex;flex-direction:column;gap:.3rem;font-size:.8rem;color:var(--text-2)"><span>Diário (<span class="alerta-gastos-moeda">USD</span>)</span>
-                        <input type="number" min="0" step="0.01" id="alerta-gasto-dia" placeholder="sem limite" style="width:140px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.5rem .7rem;color:var(--text-1);font-size:.85rem">
-                    </label>
-                    <label style="display:flex;flex-direction:column;gap:.3rem;font-size:.8rem;color:var(--text-2)"><span>Semanal (<span class="alerta-gastos-moeda">USD</span>)</span>
-                        <input type="number" min="0" step="0.01" id="alerta-gasto-semana" placeholder="sem limite" style="width:140px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.5rem .7rem;color:var(--text-1);font-size:.85rem">
-                    </label>
-                    <label style="display:flex;flex-direction:column;gap:.3rem;font-size:.8rem;color:var(--text-2)"><span>Mensal (<span class="alerta-gastos-moeda">USD</span>)</span>
-                        <input type="number" min="0" step="0.01" id="alerta-gasto-mes" placeholder="sem limite" style="width:140px;background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.5rem .7rem;color:var(--text-1);font-size:.85rem">
-                    </label>
-                    <button type="button" class="btn-primary" id="btn-alerta-gastos-salvar" style="padding:.55rem 1rem;font-size:.85rem">💾 Salvar limites</button>
-                </div>
-                <div id="alerta-gastos-status" style="display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:.9rem;font-size:.8rem;color:var(--text-3)"></div>
-            </div>
-
-            <div class="card glass" style="margin-top:1.5rem">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:.3rem">
-                    <h3 style="margin:0">🔀 Roteamento por Automação</h3>
+            <!-- Roteamento e custos -->
+            <div class="card glass" style="margin-bottom:1.2rem">
+                <div class="dash-card-titulo">
+                    <h3>🔀 Roteamento e custos</h3>
+                    <div class="dash-segmented" id="roteamento-abas" role="tablist" aria-label="Lista do roteamento">
+                        <button type="button" data-aba="automacoes" class="ativo">Automações</button>
+                        <button type="button" data-aba="mensagens">Mensagens Personalizadas</button>
+                    </div>
                     <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
-                        <span style="font-size:.75rem;color:var(--text-3)">💰 Custo de envio:</span>
+                        <span style="font-size:.75rem;color:var(--text-3)">💰 Custo:</span>
                         <div id="custos-envio-filtro" style="display:flex;gap:.3rem">
                             <button type="button" class="btn-secondary custo-filtro-btn" data-periodo="dia" style="padding:.3rem .7rem;font-size:.75rem">Diário</button>
                             <button type="button" class="btn-secondary custo-filtro-btn" data-periodo="semana" style="padding:.3rem .7rem;font-size:.75rem">Semanal</button>
@@ -236,118 +242,24 @@
                         </div>
                     </div>
                 </div>
-                <div id="custos-envio-resumo" style="font-size:.75rem;color:var(--text-3);text-align:right;margin-bottom:.5rem"></div>
-                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:1rem">Escolha quais números de envio mandam as mensagens de cada Automação — a lista abaixo é a mesma de "Automação", atualiza sozinha quando você cria uma nova. Nenhum marcado = manda pelo número Principal. 1 marcado = tenta esse número primeiro (se falhar, cai pro Principal). 2+ marcados = revezam só entre eles.</p>
-                <div id="contador-envios-cab-automacoes"></div>
-                <div id="disparo-roteamento-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
+                <div id="custos-envio-resumo" style="font-size:.75rem;color:var(--text-3);text-align:right;margin-bottom:.6rem"></div>
 
-                <h4 style="margin-top:1.4rem;padding-top:1rem;border-top:1px solid rgba(255,255,255,0.05);margin-bottom:.3rem;font-size:.9rem;color:var(--text-1)">💬 Mensagens Personalizadas</h4>
-                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:.8rem">Por qual número sai cada Mensagem Personalizada no <strong>Disparo</strong> e no menu <strong>"/" do Bate Papo</strong>. No Bate Papo, só vale pra contato fora da janela de 24h: a mensagem sai como o modelo aprovado pela Meta (texto livre não chega pra esse contato). Coexistência marcada = tenta o celular primeiro e, se falhar, a API Oficial. Nenhum marcado = comportamento de sempre.</p>
-                <div id="contador-envios-cab-mensagens"></div>
-                <div id="roteamento-mensagens-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
-
-            </div>
-
-            <!-- Estatísticas -->
-            <div class="section-header" style="margin-top:1.5rem">
-                <h3>📊 Estatísticas</h3>
-                <select id="stats-periodo" style="background:var(--input-bg);border:1px solid rgba(255,255,255,0.1);border-radius:var(--radius-sm);padding:.4rem .7rem;color:var(--text-1);font-family:'Inter',sans-serif;font-size:.82rem">
-                    <option value="7">Últimos 7 dias</option>
-                    <option value="30" selected>Últimos 30 dias</option>
-                    <option value="90">Últimos 90 dias</option>
-                </select>
-            </div>
-
-            <div class="stats-kpi-grid" id="stats-kpi-grid">
-                <p style="color:var(--text-3);text-align:center;padding:1rem;grid-column:1/-1">Carregando...</p>
-            </div>
-
-            <div class="cards-grid" style="margin-top:1.5rem">
-                <div class="card glass">
-                    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.2rem">
-                        <h3 style="margin-bottom:0">💬 Mensagens por dia</h3>
-                        <div style="display:flex;gap:.9rem;font-size:.72rem;color:var(--text-3)">
-                            <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--green);margin-right:.3rem"></span>Recebidas</span>
-                            <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--blue);margin-right:.3rem"></span>Enviadas</span>
-                        </div>
-                    </div>
-                    <div id="stats-msgs-chart" style="display:flex;align-items:flex-end;gap:3px;height:130px;margin-top:1rem"></div>
-                    <div id="stats-msgs-eixo" style="display:flex;gap:3px;margin-top:.4rem"></div>
+                <div class="roteamento-aba" data-aba="automacoes">
+                    <p class="dash-ajuda">Por qual número sai cada Automação. Nenhum marcado = número Principal. Coexistência marcada = tenta o celular primeiro e, se falhar, a API Oficial. 2+ marcados = revezam entre eles.</p>
+                    <div id="contador-envios-cab-automacoes"></div>
+                    <div id="disparo-roteamento-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
                 </div>
-
-                <div class="card glass">
-                    <h3>🎫 Conversas por status</h3>
-                    <div id="stats-status-lista" style="display:flex;flex-direction:column;gap:.7rem;margin-top:.8rem"></div>
+                <div class="roteamento-aba" data-aba="mensagens" hidden>
+                    <p class="dash-ajuda">Por qual número sai cada Mensagem Personalizada no Disparo e no menu "/" do Bate Papo. No Bate Papo, só vale pra contato fora da janela de 24h (sai como o modelo aprovado pela Meta).</p>
+                    <div id="contador-envios-cab-mensagens"></div>
+                    <div id="roteamento-mensagens-lista" style="display:flex;flex-direction:column;gap:.6rem"></div>
                 </div>
             </div>
 
-            <div class="cards-grid" style="margin-top:1.5rem">
-                <div class="card glass">
-                    <h3>🏷️ Contatos por etiqueta</h3>
-                    <div id="stats-etiquetas-lista" style="display:flex;flex-direction:column;gap:.6rem;margin-top:.8rem"></div>
-                </div>
-
-                <div class="card glass">
-                    <h3>🤖 Automações</h3>
-                    <div id="stats-automacao-lista" style="display:flex;flex-direction:column;gap:.2rem;margin-top:.6rem"></div>
-                </div>
-            </div>
-
-            <div class="cards-grid" style="margin-top:1.5rem">
-                <div class="card glass">
-                    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.2rem">
-                        <h3 style="margin-bottom:0">🧠 Custo de IA <span style="color:var(--text-3);font-weight:400;font-size:.7rem">(estimado)</span></h3>
-                    </div>
-                    <div style="display:flex;gap:1.5rem;margin:1rem 0">
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-ia-custo">$0,00</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">custo estimado no período</div>
-                        </div>
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-ia-chamadas">0</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">respostas geradas por IA</div>
-                        </div>
-                    </div>
-                    <div id="stats-ia-modelos" style="display:flex;flex-direction:column;gap:.5rem"></div>
-                </div>
-
-                <div class="card glass">
-                    <h3>📶 Conexão WhatsApp</h3>
-                    <div style="display:flex;gap:1.5rem;margin:1rem 0">
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-conexao-desconexoes">0</div>
-                            <div style="color:var(--text-3);font-size:.72rem">desconexões no período</div>
-                        </div>
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-conexao-crashes">0</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">crashes no período</div>
-                        </div>
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-conexao-watchdog">0</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">reconexões forçadas pelo watchdog</div>
-                        </div>
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-conexao-travamento">0</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">travamentos silenciosos (conectado, sem mensagens)</div>
-                        </div>
-                    </div>
-                    <div id="stats-conexao-ultima" style="font-size:.8rem;color:var(--text-2)"></div>
-                </div>
-
-                <div class="card glass">
-                    <h3>📨 Entrega de Disparos</h3>
-                    <div style="display:flex;gap:1.5rem;margin:1rem 0">
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--green)" id="stats-disparos-taxa">100%</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">taxa de entrega</div>
-                        </div>
-                        <div>
-                            <div style="font-size:1.5rem;font-weight:800;color:var(--text-1)" id="stats-disparos-falhas">0</div>
-                            <div style="font-size:.72rem;color:var(--text-3)">falhas no período</div>
-                        </div>
-                    </div>
-                    <div id="stats-disparos-erros" style="display:flex;flex-direction:column;gap:.4rem"></div>
-                </div>
+            <!-- Contatos por etiqueta -->
+            <div class="card glass">
+                <div class="dash-card-titulo"><h3>🏷️ Contatos por etiqueta</h3><span class="dash-mini" id="stats-etiquetas-total"></span></div>
+                <div id="stats-etiquetas-lista" class="dash-etiquetas"></div>
             </div>
 
         </div>

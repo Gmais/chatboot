@@ -11678,16 +11678,40 @@ async function calcularCustosEnvio(periodo, debug = false) {
         if (v) { gympulse.custo += v.custo; gympulse.enviados += v.enviados; }
     }
     const totalGeral = [...custoPorNome.values()].reduce((s, v) => s + v.custo, 0);
-    return { periodo, inicio: new Date(inicioUnix * 1000).toISOString(), moeda: moeda || 'BRL', total: totalGeral, mensagens: porMensagem, automacoes: porAutomacao, gympulse, coexistencia, total_conta: totalConta, erros, avisos, amostras };
+    // Moeda vem só da conta principal (a dos limites). Sem ela, null — antes caía
+    // em 'BRL' e misturava "R$" com os limites em US$ quando a principal falhava.
+    return { periodo, inicio: new Date(inicioUnix * 1000).toISOString(), moeda: moeda || null, total: totalGeral, mensagens: porMensagem, automacoes: porAutomacao, gympulse, coexistencia, total_conta: totalConta, erros, avisos, amostras };
 }
 
 // Mesmo cache de 10 min pra tela de custos e pro Alerta de Gastos.
+// Resultado com a conta PRINCIPAL falhando (ex: "read ECONNRESET" da Meta) não
+// é dado: vem com custo 0. Antes ele entrava no cache igual a um resultado bom
+// (bastava a Coexistência responder) e o painel/Alerta de Gastos mostravam
+// "US$ 0,00 nos últimos 30 dias". Agora: só resultado bom entra no cache; se a
+// Meta falhar, segue servindo o último valor bom marcado como desatualizado e
+// só tenta de novo depois do mesmo intervalo do cache.
+function custosDoCache(cache) {
+    if (!cache.falhaEm) return cache.dados;
+    return { ...cache.dados, desatualizado: true, atualizado_em: new Date(cache.em).toISOString(), erro_atualizacao: cache.erroAtualizacao || null };
+}
+
 async function custosEnvioComCache(periodo, { forcar = false, debug = false } = {}) {
     const cache = custosEnvioCache.get(periodo);
-    if (cache && !forcar && !debug && Date.now() - cache.em < CUSTOS_ENVIO_CACHE_MS) return cache.dados;
+    const referencia = cache ? (cache.falhaEm || cache.em) : 0;
+    if (cache && !forcar && !debug && Date.now() - referencia < CUSTOS_ENVIO_CACHE_MS) return custosDoCache(cache);
     const { amostras, ...dados } = await calcularCustosEnvio(periodo, debug);
-    // Só guarda em cache quando veio pelo menos uma WABA sem erro.
-    if (dados.erros.length < (await wabasParaCusto()).wabas.length) custosEnvioCache.set(periodo, { em: Date.now(), dados });
+    const falhaPrincipal = dados.erros.find(e => e.origem === 'principal');
+    if (!falhaPrincipal) {
+        custosEnvioCache.set(periodo, { em: Date.now(), dados });
+        return debug ? { ...dados, amostras } : dados;
+    }
+    console.log(`ℹ️ Custos de envio (${periodo}): conta principal falhou (${falhaPrincipal.erro}) — ${cache?.dados ? 'mantendo o último valor bom' : 'sem valor anterior pra mostrar'}.`);
+    if (cache?.dados) {
+        cache.falhaEm = Date.now();
+        cache.erroAtualizacao = falhaPrincipal.erro;
+        const anterior = custosDoCache(cache);
+        return debug ? { ...anterior, amostras, tentativa_falhou: dados } : anterior;
+    }
     return debug ? { ...dados, amostras } : dados;
 }
 
@@ -11778,10 +11802,13 @@ async function statusAlertaGastos() {
         if (!limites[p]) { periodos[p] = { limite: null }; continue; }
         try {
             const dados = await custosEnvioComCache(p);
+            // Conta principal sem resposta e sem valor anterior: é erro, não "gasto 0".
+            const falhaPrincipal = (dados.erros || []).find(e => e.origem === 'principal');
+            if (falhaPrincipal) { periodos[p] = { limite: limites[p], erro: `a Meta não respondeu (${falhaPrincipal.erro})` }; continue; }
             moeda = moeda || dados.moeda;
             const gasto = gastoDoPeriodo(dados);
             const atingido = gasto >= limites[p];
-            periodos[p] = { limite: limites[p], gasto, atingido, fonte: dados.total_conta ? 'conta' : 'modelos' };
+            periodos[p] = { limite: limites[p], gasto, atingido, fonte: dados.total_conta ? 'conta' : 'modelos', desatualizado: !!dados.desatualizado, atualizado_em: dados.atualizado_em || null };
             if (p === 'dia') estourado = atingido;
         } catch (e) {
             periodos[p] = { limite: limites[p], erro: e.message };
