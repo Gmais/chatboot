@@ -3388,9 +3388,11 @@ async function statusWebhookInstagram() {
         const contas = await passoGraph('páginas do usuário', () => graphRequest('GET', 'me/accounts', { params: { fields: 'id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}', limit: '50' }, accessToken: pageAccessToken }), erros);
         const lista = contas?.data || [];
         paginasVisiveis = lista.map(p => ({ id: p.id, nome: p.name || null, instagram: p.instagram_business_account?.username || null, instagram_conectado: p.connected_instagram_account?.username || null, tem_token: !!p.access_token }));
-        const comIg = lista.find(p => p.instagram_business_account) || null;
+        // Sem Página com Instagram ligado: com uma só Página, usa ela mesmo assim (a inscrição fica pronta
+        // para quando o Instagram for ligado a ela), e avisa.
+        const comIg = lista.find(p => p.instagram_business_account) || (lista.length === 1 ? lista[0] : null);
         if (comIg) { pagina = comIg; tokenPagina = comIg.access_token || null; }
-        else erros.push(`nenhuma Página com Instagram ligado entre as ${lista.length} que o token enxerga`);
+        if (!lista.some(p => p.instagram_business_account)) erros.push(`nenhuma Página com Instagram ligado entre as ${lista.length} que o token enxerga`);
     }
     const inscricoes = pagina && tokenPagina ? await passoGraph('inscrições da página', () => graphRequest('GET', `${pagina.id}/subscribed_apps`, { accessToken: tokenPagina }), erros) : null;
     const paginaNoApp = appMeta && inscricoes ? ((inscricoes.data || []).find(a => String(a.id) === String(appMeta.id)) || null) : null;
@@ -3476,6 +3478,12 @@ app.post('/api/instagram/webhook-assinar', async (req, res) => {
                     feitos.push(`Página inscrita no app (${campo})`);
                 }, erros);
             }
+        }
+
+        // (3) O robô usa me/messages (❤️ e @ da menção): precisa do token da Página, não do usuário do sistema.
+        if (!antes.token_salvo_e_de_pagina && pageAccessToken) {
+            await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', ['instagram_page_access_token', pageAccessToken]);
+            feitos.push(`token da Página ${antes.pagina?.nome || paginaId} salvo no lugar do token do usuário do sistema`);
         }
 
         const depois = await statusWebhookInstagram();
