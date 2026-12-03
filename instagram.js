@@ -117,6 +117,7 @@ async function obterPerfilInstagram(igsid, accessToken) {
 }
 
 module.exports = {
+    graphRequest,
     enviarMensagemInstagram,
     obterNomeUsuarioInstagram,
     verificarAssinaturaWebhook,

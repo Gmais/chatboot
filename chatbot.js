@@ -94,7 +94,7 @@ const Anthropic = require('@anthropic-ai/sdk').default;
 const moment = require('moment-timezone');
 // Tudo que era da Pacto agora vem do GymFit: consultas (aluno, parcelas, contratos, operações), matrícula de aluno novo e Pix de parcela.
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
-const { enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
+const { graphRequest, enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
 const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
 
@@ -2155,6 +2155,10 @@ async function processarMensagemInstagram(evento) {
     // Alguém marcou a academia no Story: reage com ❤️ e reposta como Story da Academia (tratarMencaoStoryInstagram).
     const mencaoStory = (evento.message?.attachments || []).find(a => a?.type === 'story_mention' && a.payload?.url);
     if (mencaoStory) { await tratarMencaoStoryInstagram(evento, mencaoStory); return; }
+    // Direct comum: o robô só entra se estiver ligado (configuracoes.instagram_robo_direct = '1').
+    // Desligado por padrão desde 03/12/2026: o webhook foi religado na Meta para o repost das marcações,
+    // e o Direct da academia nunca tinha passado pelo robô (respondido só pelo app do Instagram).
+    if (!(await roboDirectInstagramLigado())) return;
     const igsid = evento.sender?.id;
     const texto = evento.message?.text;
     const mid = evento.message?.mid;
@@ -3333,6 +3337,122 @@ app.put('/api/instagram/config', async (req, res) => {
     if (app_secret !== undefined) await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', ['instagram_app_secret', app_secret]);
     if (verify_token !== undefined) await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', ['instagram_verify_token', verify_token]);
     res.json({ success: true });
+});
+
+// =====================================
+// INSTAGRAM: INSCRIÇÃO DO WEBHOOK NA META (verificar e corrigir)
+// =====================================
+// A Meta só manda Direct e marcação no Story (story_mention) para /webhook/instagram quando:
+// (1) o app da Meta tem a assinatura do objeto "instagram" com o campo "messages" apontando para este
+//     servidor (/{app-id}/subscriptions, com o token do app = app-id|app-secret);
+// (2) a Página ligada ao Instagram da academia está inscrita no app (/{page-id}/subscribed_apps).
+// Em 03/12/2026 os logs HTTP do Railway mostraram zero POST /webhook/instagram em 2 dias (WhatsApp: 366)
+// e nenhuma conversa do Instagram no Bate Papo: por isso o repost de quem marca a academia nunca rodou.
+// GET /api/instagram/webhook-status só lê; POST /api/instagram/webhook-assinar corrige o que faltar.
+// Nenhuma das duas devolve token ou secret.
+async function roboDirectInstagramLigado() {
+    const r = await db.get("SELECT valor FROM configuracoes WHERE chave = 'instagram_robo_direct'");
+    return !!r && r.valor === '1';
+}
+
+async function passoGraph(nome, fn, erros) {
+    try { return await fn(); } catch (e) { erros.push(`${nome}: ${e.message}`); return null; }
+}
+
+async function statusWebhookInstagram() {
+    const { pageAccessToken, appSecret, verifyToken } = await obterConfigInstagram();
+    if (!pageAccessToken || !appSecret) throw new Error('Instagram não configurado (falta o Page Access Token ou o App Secret).');
+    const dominio = process.env.RAILWAY_PUBLIC_DOMAIN;
+    const erros = [];
+    const appMeta = await passoGraph('app do token', () => graphRequest('GET', 'app', { accessToken: pageAccessToken }), erros);
+    const pagina = await passoGraph('página do token', () => graphRequest('GET', 'me', { params: { fields: 'id,name,instagram_business_account{id,username}' }, accessToken: pageAccessToken }), erros);
+    const appToken = appMeta ? `${appMeta.id}|${appSecret}` : null;
+    const inscricoes = pagina ? await passoGraph('inscrições da página', () => graphRequest('GET', `${pagina.id}/subscribed_apps`, { accessToken: pageAccessToken }), erros) : null;
+    const paginaNoApp = appMeta && inscricoes ? ((inscricoes.data || []).find(a => String(a.id) === String(appMeta.id)) || null) : null;
+    const assinaturas = appToken ? await passoGraph('assinaturas do app', () => graphRequest('GET', `${appMeta.id}/subscriptions`, { accessToken: appToken }), erros) : null;
+    const ig = assinaturas ? ((assinaturas.data || []).find(s => s.object === 'instagram') || null) : null;
+    const camposIg = ig ? (ig.fields || []).map(f => f.name || f) : [];
+    const callbackEsperado = dominio ? `https://${dominio}/webhook/instagram` : null;
+
+    const problemas = [];
+    if (!dominio) problemas.push('RAILWAY_PUBLIC_DOMAIN não configurado');
+    if (!verifyToken) problemas.push('falta o Verify Token do Instagram (Configurações)');
+    if (inscricoes && !paginaNoApp) problemas.push('a Página não está inscrita no app (subscribed_apps)');
+    if (assinaturas && !ig) problemas.push('o app não tem webhook do objeto "instagram"');
+    if (ig && !ig.active) problemas.push('o webhook "instagram" do app está inativo');
+    if (ig && callbackEsperado && ig.callback_url !== callbackEsperado) problemas.push(`o webhook "instagram" aponta para ${ig.callback_url}, não para este servidor`);
+    if (ig && !camposIg.includes('messages')) problemas.push('o webhook "instagram" não recebe o campo "messages" (Direct e marcação no Story)');
+
+    return {
+        ok: !erros.length && !problemas.length,
+        app: appMeta ? { id: appMeta.id, nome: appMeta.name || null } : null,
+        pagina: pagina ? { id: pagina.id, nome: pagina.name || null, instagram: pagina.instagram_business_account?.username || null } : null,
+        pagina_inscrita_no_app: !!paginaNoApp,
+        campos_da_pagina: paginaNoApp ? (paginaNoApp.subscribed_fields || []) : [],
+        webhook_instagram: ig ? { ativo: !!ig.active, callback: ig.callback_url, campos: camposIg } : null,
+        callback_esperado: callbackEsperado,
+        robo_responde_direct: await roboDirectInstagramLigado(),
+        problemas,
+        erros,
+        _interno: { appToken, paginaId: pagina?.id || null, pageAccessToken, verifyToken, camposIg, paginaNoApp },
+    };
+}
+
+function semInterno(status) {
+    const { _interno, ...publico } = status;
+    return publico;
+}
+
+app.get('/api/instagram/webhook-status', async (req, res) => {
+    try {
+        res.json(semInterno(await statusWebhookInstagram()));
+    } catch (e) {
+        res.status(400).json({ error: e.message });
+    }
+});
+
+app.post('/api/instagram/webhook-assinar', async (req, res) => {
+    try {
+        const antes = await statusWebhookInstagram();
+        const { appToken, paginaId, pageAccessToken, verifyToken, camposIg, paginaNoApp } = antes._interno;
+        const feitos = [];
+        const erros = [];
+        if (!appToken || !paginaId) return res.status(400).json({ error: 'Não deu para identificar o app ou a Página pelo token.', antes: semInterno(antes) });
+        if (!antes.callback_esperado || !verifyToken) return res.status(400).json({ error: 'Falta RAILWAY_PUBLIC_DOMAIN ou o Verify Token.', antes: semInterno(antes) });
+
+        // (1) Webhook "instagram" do app apontando para cá, com "messages" (mantém os campos que já tinha).
+        // A Meta chama GET /webhook/instagram para confirmar o verify_token antes de aceitar.
+        const wh = antes.webhook_instagram;
+        if (!wh || !wh.ativo || wh.callback !== antes.callback_esperado || !camposIg.includes('messages')) {
+            const campos = Array.from(new Set([...camposIg, 'messages']));
+            await passoGraph('assinar webhook "instagram" no app', async () => {
+                await graphRequest('POST', `${antes.app.id}/subscriptions`, {
+                    params: { object: 'instagram', callback_url: antes.callback_esperado, fields: campos.join(','), verify_token: verifyToken, include_values: 'true' },
+                    accessToken: appToken,
+                });
+                feitos.push(`webhook "instagram" do app -> ${antes.callback_esperado} (${campos.join(', ')})`);
+            }, erros);
+        }
+
+        // (2) Página inscrita no app. "messages" é o campo do Direct; se a Meta recusar, tenta "feed".
+        if (!paginaNoApp) {
+            let inscrita = false;
+            for (const campo of ['messages', 'feed']) {
+                if (inscrita) break;
+                await passoGraph(`inscrever a Página no app (${campo})`, async () => {
+                    await graphRequest('POST', `${paginaId}/subscribed_apps`, { params: { subscribed_fields: campo }, accessToken: pageAccessToken });
+                    inscrita = true;
+                    feitos.push(`Página inscrita no app (${campo})`);
+                }, erros);
+            }
+        }
+
+        const depois = await statusWebhookInstagram();
+        console.log(`📸 Webhook do Instagram: ${feitos.length ? feitos.join('; ') : 'nada a corrigir'}${erros.length ? ' | erros: ' + erros.join('; ') : ''}`);
+        res.json({ feitos, erros, depois: semInterno(depois) });
+    } catch (e) {
+        res.status(400).json({ error: e.message });
+    }
 });
 
 // Essa rota não tem autenticação nenhuma (nem essa nem o resto do painel) —
