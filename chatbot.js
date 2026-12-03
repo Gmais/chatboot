@@ -3365,9 +3365,32 @@ async function statusWebhookInstagram() {
     const dominio = process.env.RAILWAY_PUBLIC_DOMAIN;
     const erros = [];
     const appMeta = await passoGraph('app do token', () => graphRequest('GET', 'app', { accessToken: pageAccessToken }), erros);
-    const pagina = await passoGraph('página do token', () => graphRequest('GET', 'me', { params: { fields: 'id,name,instagram_business_account{id,username}' }, accessToken: pageAccessToken }), erros);
     const appToken = appMeta ? `${appMeta.id}|${appSecret}` : null;
-    const inscricoes = pagina ? await passoGraph('inscrições da página', () => graphRequest('GET', `${pagina.id}/subscribed_apps`, { accessToken: pageAccessToken }), erros) : null;
+    // Tipo e permissões do token salvo (PAGE, USER...). Só o resumo: o token nunca sai daqui.
+    const dbg = appToken ? await passoGraph('debug do token', () => graphRequest('GET', 'debug_token', { params: { input_token: pageAccessToken }, accessToken: appToken }), erros) : null;
+    const infoToken = dbg?.data ? {
+        tipo: dbg.data.type || null,
+        valido: !!dbg.data.is_valid,
+        expira: dbg.data.expires_at ? new Date(dbg.data.expires_at * 1000).toISOString() : 'nunca',
+        escopos: dbg.data.scopes || [],
+        perfil_id: dbg.data.profile_id || null,
+    } : null;
+    const eu = await passoGraph('dono do token', () => graphRequest('GET', 'me', { params: { fields: 'id,name' }, accessToken: pageAccessToken }), erros);
+    // Página ligada ao Instagram: o próprio token, se for de Página; senão, as Páginas que o usuário administra.
+    let pagina = null;
+    let tokenPagina = null;
+    if (infoToken?.tipo === 'PAGE' && eu) {
+        const ig = await passoGraph('Instagram da página', () => graphRequest('GET', eu.id, { params: { fields: 'instagram_business_account{id,username}' }, accessToken: pageAccessToken }), erros);
+        pagina = { ...eu, instagram_business_account: ig?.instagram_business_account || null };
+        tokenPagina = pageAccessToken;
+    } else if (eu) {
+        const contas = await passoGraph('páginas do usuário', () => graphRequest('GET', 'me/accounts', { params: { fields: 'id,name,access_token,instagram_business_account{id,username}', limit: '50' }, accessToken: pageAccessToken }), erros);
+        const lista = contas?.data || [];
+        const comIg = lista.find(p => p.instagram_business_account) || null;
+        if (comIg) { pagina = comIg; tokenPagina = comIg.access_token || null; }
+        else erros.push(`nenhuma Página com Instagram ligado entre as ${lista.length} que o token enxerga`);
+    }
+    const inscricoes = pagina && tokenPagina ? await passoGraph('inscrições da página', () => graphRequest('GET', `${pagina.id}/subscribed_apps`, { accessToken: tokenPagina }), erros) : null;
     const paginaNoApp = appMeta && inscricoes ? ((inscricoes.data || []).find(a => String(a.id) === String(appMeta.id)) || null) : null;
     const assinaturas = appToken ? await passoGraph('assinaturas do app', () => graphRequest('GET', `${appMeta.id}/subscriptions`, { accessToken: appToken }), erros) : null;
     const ig = assinaturas ? ((assinaturas.data || []).find(s => s.object === 'instagram') || null) : null;
@@ -3377,6 +3400,8 @@ async function statusWebhookInstagram() {
     const problemas = [];
     if (!dominio) problemas.push('RAILWAY_PUBLIC_DOMAIN não configurado');
     if (!verifyToken) problemas.push('falta o Verify Token do Instagram (Configurações)');
+    if (infoToken && !infoToken.valido) problemas.push('o token salvo está inválido ou expirado');
+    if (infoToken && infoToken.tipo !== 'PAGE') problemas.push(`o token salvo é do tipo ${infoToken.tipo}, não de Página: o ❤️ e o @ da menção (me/messages) precisam do token da Página`);
     if (inscricoes && !paginaNoApp) problemas.push('a Página não está inscrita no app (subscribed_apps)');
     if (assinaturas && !ig) problemas.push('o app não tem webhook do objeto "instagram"');
     if (ig && !ig.active) problemas.push('o webhook "instagram" do app está inativo');
@@ -3386,6 +3411,9 @@ async function statusWebhookInstagram() {
     return {
         ok: !erros.length && !problemas.length,
         app: appMeta ? { id: appMeta.id, nome: appMeta.name || null } : null,
+        token: infoToken,
+        dono_do_token: eu ? { id: eu.id, nome: eu.name || null } : null,
+        token_salvo_e_de_pagina: infoToken?.tipo === 'PAGE',
         pagina: pagina ? { id: pagina.id, nome: pagina.name || null, instagram: pagina.instagram_business_account?.username || null } : null,
         pagina_inscrita_no_app: !!paginaNoApp,
         campos_da_pagina: paginaNoApp ? (paginaNoApp.subscribed_fields || []) : [],
@@ -3394,7 +3422,7 @@ async function statusWebhookInstagram() {
         robo_responde_direct: await roboDirectInstagramLigado(),
         problemas,
         erros,
-        _interno: { appToken, paginaId: pagina?.id || null, pageAccessToken, verifyToken, camposIg, paginaNoApp },
+        _interno: { appToken, paginaId: pagina?.id || null, pageAccessToken: tokenPagina, verifyToken, camposIg, paginaNoApp },
     };
 }
 
