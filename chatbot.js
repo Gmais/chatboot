@@ -3379,13 +3379,15 @@ async function statusWebhookInstagram() {
     // Página ligada ao Instagram: o próprio token, se for de Página; senão, as Páginas que o usuário administra.
     let pagina = null;
     let tokenPagina = null;
+    let paginasVisiveis = [];
     if (infoToken?.tipo === 'PAGE' && eu) {
         const ig = await passoGraph('Instagram da página', () => graphRequest('GET', eu.id, { params: { fields: 'instagram_business_account{id,username}' }, accessToken: pageAccessToken }), erros);
         pagina = { ...eu, instagram_business_account: ig?.instagram_business_account || null };
         tokenPagina = pageAccessToken;
     } else if (eu) {
-        const contas = await passoGraph('páginas do usuário', () => graphRequest('GET', 'me/accounts', { params: { fields: 'id,name,access_token,instagram_business_account{id,username}', limit: '50' }, accessToken: pageAccessToken }), erros);
+        const contas = await passoGraph('páginas do usuário', () => graphRequest('GET', 'me/accounts', { params: { fields: 'id,name,access_token,instagram_business_account{id,username},connected_instagram_account{id,username}', limit: '50' }, accessToken: pageAccessToken }), erros);
         const lista = contas?.data || [];
+        paginasVisiveis = lista.map(p => ({ id: p.id, nome: p.name || null, instagram: p.instagram_business_account?.username || null, instagram_conectado: p.connected_instagram_account?.username || null, tem_token: !!p.access_token }));
         const comIg = lista.find(p => p.instagram_business_account) || null;
         if (comIg) { pagina = comIg; tokenPagina = comIg.access_token || null; }
         else erros.push(`nenhuma Página com Instagram ligado entre as ${lista.length} que o token enxerga`);
@@ -3414,6 +3416,7 @@ async function statusWebhookInstagram() {
         token: infoToken,
         dono_do_token: eu ? { id: eu.id, nome: eu.name || null } : null,
         token_salvo_e_de_pagina: infoToken?.tipo === 'PAGE',
+        paginas_visiveis: paginasVisiveis,
         pagina: pagina ? { id: pagina.id, nome: pagina.name || null, instagram: pagina.instagram_business_account?.username || null } : null,
         pagina_inscrita_no_app: !!paginaNoApp,
         campos_da_pagina: paginaNoApp ? (paginaNoApp.subscribed_fields || []) : [],
