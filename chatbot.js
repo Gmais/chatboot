@@ -3407,6 +3407,7 @@ async function statusWebhookInstagram() {
     if (infoToken && !infoToken.valido) problemas.push('o token salvo está inválido ou expirado');
     if (infoToken && infoToken.tipo !== 'PAGE') problemas.push(`o token salvo é do tipo ${infoToken.tipo}, não de Página: o ❤️ e o @ da menção (me/messages) precisam do token da Página`);
     if (inscricoes && !paginaNoApp) problemas.push('a Página não está inscrita no app (subscribed_apps)');
+    if (pagina && !pagina.instagram_business_account) problemas.push(`a Página ${pagina.name || pagina.id} não tem conta do Instagram ligada: sem isso a Meta não manda Direct nem marcação no Story`);
     if (assinaturas && !ig) problemas.push('o app não tem webhook do objeto "instagram"');
     if (ig && !ig.active) problemas.push('o webhook "instagram" do app está inativo');
     if (ig && callbackEsperado && ig.callback_url !== callbackEsperado) problemas.push(`o webhook "instagram" aponta para ${ig.callback_url}, não para este servidor`);
