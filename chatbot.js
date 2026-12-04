@@ -3745,10 +3745,11 @@ function paginaSimplesInstagram(titulo, texto) {
         + `<body style="font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 16px;line-height:1.5"><h1 style="font-size:22px">${esc(titulo)}</h1><p>${esc(texto)}</p></body></html>`;
 }
 
-async function igLoginFetchJson(url, opcoes = {}) {
-    const r = await fetch(url, { ...opcoes, signal: AbortSignal.timeout(20000) });
+async function igLoginFetchJson(url, opcoes = {}, etapa = '') {
+    const r = await fetch(url, { ...opcoes, redirect: 'manual', signal: AbortSignal.timeout(20000) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error_message || j.error?.message || `HTTP ${r.status}`);
+    if (r.status >= 300 && r.status < 400) throw new Error(`${etapa}: a Meta redirecionou (HTTP ${r.status}) para ${r.headers.get('location') || '?'}`);
+    if (!r.ok) throw new Error(`${etapa}: ${j.error_message || j.error?.message || `HTTP ${r.status}`}`);
     return j;
 }
 
@@ -3771,7 +3772,6 @@ app.get('/instagram/conectar', async (req, res) => {
         url.searchParams.set('response_type', 'code');
         url.searchParams.set('scope', IG_LOGIN_ESCOPOS);
         url.searchParams.set('state', estado);
-        url.searchParams.set('force_reauth', 'true');
         res.redirect(url.toString());
     } catch (e) {
         res.status(500).send(paginaSimplesInstagram('Erro', e.message));
@@ -3797,20 +3797,31 @@ app.get('/instagram/callback', async (req, res) => {
                 client_id: cfg.appId, client_secret: cfg.appSecret, grant_type: 'authorization_code',
                 redirect_uri: igLoginRedirectUri(), code: String(code).replace(/#_$/, ''),
             }),
-        });
+        }, 'troca do código');
         const tokenCurto = curto.access_token || curto.data?.[0]?.access_token;
-        if (!tokenCurto) throw new Error('A Meta não devolveu o token.');
+        if (!tokenCurto) throw new Error('troca do código: a Meta não devolveu o token.');
+        console.log(`📸 Conexão direta: código trocado (user_id ${curto.user_id || curto.data?.[0]?.user_id || '?'}, permissões: ${[].concat(curto.permissions || curto.data?.[0]?.permissions || []).join(',') || '?'}).`);
 
         // 2) token curto → token de 60 dias
         const urlLongo = new URL('https://graph.instagram.com/access_token');
         urlLongo.searchParams.set('grant_type', 'ig_exchange_token');
         urlLongo.searchParams.set('client_secret', cfg.appSecret);
         urlLongo.searchParams.set('access_token', tokenCurto);
-        const longo = await igLoginFetchJson(urlLongo);
-        if (!longo.access_token) throw new Error('A Meta não devolveu o token de 60 dias.');
+        // Se a troca por 60 dias falhar, segue com o token curto (1h) só para registrar a conta e a inscrição.
+        let longo;
+        try {
+            longo = await igLoginFetchJson(urlLongo, {}, 'token de 60 dias');
+            if (!longo.access_token) throw new Error('token de 60 dias: resposta sem token');
+        } catch (e) {
+            console.error(`❌ Conexão direta: ${e.message}`);
+            longo = { access_token: tokenCurto, expires_in: 3600, _aviso: e.message };
+        }
 
         // 3) qual conta é (user_id = o id que vem nos webhooks)
-        const eu = await graphRequest('GET', 'me', { params: { fields: 'user_id,username' }, accessToken: longo.access_token, host: 'graph.instagram.com' });
+        let eu;
+        try {
+            eu = await graphRequest('GET', 'me', { params: { fields: 'user_id,username' }, accessToken: longo.access_token, host: 'graph.instagram.com' });
+        } catch (e) { throw new Error(`dados da conta (GET me): ${e.message}`); }
         await salvarConfigsInstagramLogin({
             instagram_login_token: longo.access_token,
             instagram_login_user_id: eu.user_id || eu.id || '',
@@ -3823,7 +3834,7 @@ app.get('/instagram/callback', async (req, res) => {
         let inscricao = 'ok';
         try { await inscreverInstagramLoginNoWebhook(longo.access_token); } catch (e) { inscricao = `falhou: ${e.message}`; }
         console.log(`📸 Instagram @${eu.username} conectado direto (Instagram Login, app ChatbootPro). Inscrição em "messages": ${inscricao}`);
-        res.send(paginaSimplesInstagram('Instagram conectado', `@${eu.username} está conectado ao robô. Inscrição nas mensagens: ${inscricao}. Pode fechar esta página.`));
+        res.send(paginaSimplesInstagram('Instagram conectado', `@${eu.username} está conectado ao robô. Inscrição nas mensagens: ${inscricao}.${longo._aviso ? ` Atenção: ${longo._aviso} (token vale só 1h).` : ''} Pode fechar esta página.`));
     } catch (e) {
         console.error('❌ Conexão direta do Instagram:', e.message);
         res.status(400).send(paginaSimplesInstagram('Não deu para conectar', e.message));
