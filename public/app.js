@@ -3313,10 +3313,11 @@ const roteamentoMensagensLista = document.getElementById('roteamento-mensagens-l
 
 // ---- Custo de envio (lado direito de cada linha) ----
 // Vem de /api/custos-envio: custo REAL informado pela Meta por modelo
-// (Semanal é o padrão). Automação = soma dos modelos das mensagens dela.
+// (Diário é o padrão — pedido do usuário em 04/12/26; antes era Semanal).
+// Automação = soma dos modelos das mensagens dela.
 const custosEnvioResumo = document.getElementById('custos-envio-resumo');
 const custosEnvioFiltro = document.getElementById('custos-envio-filtro');
-let custosEnvioPeriodo = 'semana';
+let custosEnvioPeriodo = 'dia';
 let custosEnvioDados = null;
 let custosEnvioCarregando = false;
 
@@ -3417,7 +3418,7 @@ custosEnvioResumo?.addEventListener('click', async (e) => {
 // ---- Contador de mensagens enviadas por Automação (coluna do Roteamento) ----
 // /api/automacoes-envios: quantas mensagens cada automação enviou, por período
 // (Dia / Semana / Mês) e por canal (API Oficial, Coexistência ou as duas).
-let contadorEnviosPeriodo = 'semana';
+let contadorEnviosPeriodo = 'dia'; // padrão Diário, igual ao custo (pedido de 04/12/26)
 let contadorEnviosCanal = 'ambas';
 let contadorEnviosDados = null; // null = ainda consultando
 
