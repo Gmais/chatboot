@@ -1139,6 +1139,11 @@ async function initDB() {
     // ao vivo num incidente real: mensagem "enviada com sucesso" só descoberta
     // como nunca entregue quando a aluna confirmou que não recebeu nada).
     try { await db.exec(`ALTER TABLE conversas ADD COLUMN ack INTEGER DEFAULT NULL`); } catch (e) { }
+    // Motivo que a Meta devolveu quando a entrega falhou (ack=-1), já traduzido
+    // pro operador (ver descreverFalhaMeta). Antes a bolha só mostrava ⚠️ sem
+    // dizer o porquê, e uma semana de recusas por PAGAMENTO (27/11–03/12/26)
+    // passou como "falha qualquer" até alguém ir ler os logs.
+    try { await db.exec(`ALTER TABLE conversas ADD COLUMN erro_envio TEXT DEFAULT NULL`); } catch (e) { }
     // Mensagem disparada (automação/campanha/reenvio de falhas) nasce oculta do
     // Bate Papo ao Vivo — foi mandada de verdade pro WhatsApp, só não aparece na
     // tela até o aluno responder (pedido do usuário: disparo não é conversa até
@@ -2556,18 +2561,124 @@ const ACK_POR_STATUS_CLOUD = { sent: 1, delivered: 2, read: 3, failed: -1 };
 // manual. A ÚNICA exceção automática é o retry via Template do Gympulse
 // (tentarRetryTemplateGympulse, agendado em agendarRetryTemplateGympulse) —
 // sempre pela própria Cloud API, nunca pelo Principal, então sem esse risco.
-async function processarStatusWhatsappCloud(status) {
+async function processarStatusWhatsappCloud(status, phoneNumberId = null) {
     const wamid = status?.id;
     const ack = ACK_POR_STATUS_CLOUD[status?.status];
     if (!wamid || ack === undefined || !db) return;
-    await db.run('UPDATE conversas SET ack = ? WHERE msg_id = ?', [ack, wamid]);
+    const falha = ack < 0 ? descreverFalhaMeta(status.errors?.[0]) : null;
+    await db.run('UPDATE conversas SET ack = ?, erro_envio = ? WHERE msg_id = ?', [ack, falha?.texto || null, wamid]);
     const linha = await db.get('SELECT id, telefone FROM conversas WHERE msg_id = ?', wamid);
-    if (linha) io.emit('mensagem_ack', { id: linha.id, telefone: linha.telefone, ack });
-    if (ack < 0) {
-        const erroDetalhe = status.errors?.[0]?.title || 'motivo não informado pela Meta';
-        console.error(`❌ [ACK_ERRO] WhatsApp Business API confirmou falha de entrega real pra ${status.recipient_id}: wamid=${wamid} — ${erroDetalhe}`);
+    if (linha) io.emit('mensagem_ack', { id: linha.id, telefone: linha.telefone, ack, erro: falha?.texto || null });
+    if (falha) {
+        console.error(`❌ [ACK_ERRO] WhatsApp Business API confirmou falha de entrega real pra ${status.recipient_id}: wamid=${wamid} — ${falha.original}`);
+        if (falha.pagamento) await registrarFalhaPagamentoMeta(phoneNumberId);
         await tentarRetryTemplateGympulse(wamid);
+    } else if (ack > 0 && statusDeMensagemPaga(status)) {
+        // Mensagem COBRADA saiu/chegou por essa conta = a cobrança voltou a
+        // funcionar nela; o alerta some sozinho, sem ninguém precisar clicar.
+        await limparAlertaPagamentoMeta(phoneNumberId, 'mensagem paga entregue');
     }
+}
+
+// Erros de entrega da Cloud API (webhook statuses[].errors[]) que já
+// apareceram aqui, traduzidos pro que o operador precisa saber/fazer. Código
+// fora da lista mostra o título original da Meta.
+const MOTIVO_FALHA_META = {
+    131042: 'Pagamento recusado na conta da Meta — resolva em Cobrança e pagamentos → Contas de mensagens',
+    131047: 'Fora da janela de 24h — mande pelo celular ou por uma mensagem do menu "/"',
+    131026: 'Número não recebe (sem WhatsApp, app desatualizado ou termos da Meta não aceitos)',
+    131049: 'A Meta segurou: limite de mensagens de marketing para essa pessoa',
+    131048: 'Limite de spam atingido: muitas mensagens bloqueadas ou denunciadas',
+    130472: 'Contato em teste da Meta: não recebe marketing',
+    131050: 'O contato bloqueou mensagens de marketing da empresa',
+    131051: 'Tipo de mensagem não suportado pelo WhatsApp',
+    131052: 'A Meta não conseguiu baixar a mídia enviada',
+    131053: 'A Meta não aceitou a mídia (formato ou tamanho)',
+};
+
+function descreverFalhaMeta(erro) {
+    const codigo = Number(erro?.code) || null;
+    const original = [erro?.title, erro?.error_data?.details].filter(Boolean).join(' — ')
+        || erro?.message || 'motivo não informado pela Meta';
+    const traduzido = codigo ? MOTIVO_FALHA_META[codigo] : null;
+    return {
+        codigo,
+        original,
+        texto: traduzido ? `${traduzido} [${codigo}]` : `${original}${codigo ? ` [${codigo}]` : ''}`,
+        pagamento: codigo === 131042 || /payment/i.test(erro?.title || ''),
+    };
+}
+
+// Status de entrega traz pricing desde o modelo por mensagem da Meta:
+// type 'regular' = cobrada; 'free_customer_service'/'free_entry_point' =
+// grátis. billable é o campo antigo (sem type).
+function statusDeMensagemPaga(status) {
+    const p = status?.pricing;
+    if (!p) return false;
+    if (p.type) return p.type === 'regular';
+    return p.billable === true;
+}
+
+// Alerta de PAGAMENTO por conta (API Oficial / Coexistência): a Meta recusa
+// toda mensagem cobrada (templates, automações fora das 24h) e o operador só
+// via ⚠️ soltos no Bate Papo. Fica em configuracoes ('alerta_pagamento_meta',
+// JSON por conta) até chegar uma mensagem paga entregue por aquela conta ou
+// alguém clicar "Já resolvi" no Painel de Controle. Fila em memória: vários
+// webhooks chegam juntos e o contador é leitura-e-escrita.
+let filaAlertaPagamentoMeta = Promise.resolve();
+function naFilaAlertaPagamento(fn) {
+    const proxima = filaAlertaPagamentoMeta.then(fn, fn);
+    filaAlertaPagamentoMeta = proxima.catch(() => { });
+    return proxima;
+}
+
+async function lerAlertaPagamentoMeta() {
+    const linha = await db.get("SELECT valor FROM configuracoes WHERE chave = 'alerta_pagamento_meta'");
+    try { return JSON.parse(linha?.valor || '{}') || {}; } catch (_) { return {}; }
+}
+
+async function gravarAlertaPagamentoMeta(estado) {
+    await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', ['alerta_pagamento_meta', JSON.stringify(estado)]);
+}
+
+async function contaDoNumeroCloud(phoneNumberId) {
+    if (!phoneNumberId) return 'desconhecida';
+    const { phoneNumberId: principal } = await obterConfigWhatsappCloud();
+    return phoneNumberId === principal ? 'principal' : 'coexistencia';
+}
+
+function alertaPagamentoParaPainel(estado) {
+    const ROTULOS = { principal: 'API Oficial', coexistencia: 'Coexistência (celular da recepção)', desconhecida: 'Conta não identificada' };
+    const contas = Object.entries(estado || {}).map(([conta, d]) => ({ conta, rotulo: ROTULOS[conta] || conta, ...d }));
+    return { ativo: contas.length > 0, contas };
+}
+
+function registrarFalhaPagamentoMeta(phoneNumberId) {
+    return naFilaAlertaPagamento(async () => {
+        const conta = await contaDoNumeroCloud(phoneNumberId);
+        const estado = await lerAlertaPagamentoMeta();
+        const agora = new Date().toISOString();
+        const novo = !estado[conta];
+        estado[conta] = { primeiro_em: estado[conta]?.primeiro_em || agora, ultimo_em: agora, total: (estado[conta]?.total || 0) + 1 };
+        await gravarAlertaPagamentoMeta(estado);
+        if (novo) console.error(`🚨 [PAGAMENTO_META] A Meta começou a recusar mensagens pagas por problema de PAGAMENTO na conta "${conta}" — conferir Cobrança e pagamentos → Contas de mensagens.`);
+        io.emit('alerta_pagamento_meta', { ...alertaPagamentoParaPainel(estado), novo });
+    });
+}
+
+function limparAlertaPagamentoMeta(phoneNumberId, motivo) {
+    return naFilaAlertaPagamento(async () => {
+        const estado = await lerAlertaPagamentoMeta();
+        const contas = phoneNumberId === undefined ? Object.keys(estado) : [await contaDoNumeroCloud(phoneNumberId)];
+        const limpar = contas.filter(c => estado[c]);
+        if (!limpar.length) return;
+        for (const c of limpar) {
+            console.log(`✅ [PAGAMENTO_META] Alerta de pagamento da conta "${c}" encerrado (${motivo}) — ${estado[c].total} recusa(s) desde ${estado[c].primeiro_em}.`);
+            delete estado[c];
+        }
+        await gravarAlertaPagamentoMeta(estado);
+        io.emit('alerta_pagamento_meta', { ...alertaPagamentoParaPainel(estado), novo: false });
+    });
 }
 
 // Só dispara quando agendarRetryTemplateGympulse guardou um Template
@@ -2633,7 +2744,7 @@ async function processarWebhookWhatsappCloud(payload) {
                 // continua sendo processado — é só ack de algo que já saiu.
                 if (!coex.ativa) {
                     for (const status of valor?.statuses || []) {
-                        try { await processarStatusWhatsappCloud(status); } catch (e) { console.error('Erro ao processar status de entrega do WhatsApp Business API:', e.message); }
+                        try { await processarStatusWhatsappCloud(status, phoneNumberIdDestino); } catch (e) { console.error('Erro ao processar status de entrega do WhatsApp Business API:', e.message); }
                     }
                     continue;
                 }
@@ -2647,7 +2758,7 @@ async function processarWebhookWhatsappCloud(payload) {
             }
             for (const status of valor?.statuses || []) {
                 try {
-                    await processarStatusWhatsappCloud(status);
+                    await processarStatusWhatsappCloud(status, phoneNumberIdDestino);
                 } catch (e) {
                     console.error('Erro ao processar status de entrega do WhatsApp Business API:', e.message);
                 }
@@ -3649,7 +3760,7 @@ app.get('/api/whatsapp-cloud/numeros', async (req, res) => {
 app.get('/api/whatsapp-cloud/mensagens', async (req, res) => {
     try {
         const mensagens = await db.all(
-            `SELECT id, telefone, nome, direcao, texto, tipo, ts, ack, manual
+            `SELECT id, telefone, nome, direcao, texto, tipo, ts, ack, manual, erro_envio
              FROM conversas WHERE canal = 'whatsapp_cloud'
              ORDER BY ts DESC LIMIT 300`
         );
@@ -3669,6 +3780,26 @@ app.get('/api/whatsapp-cloud/mensagens', async (req, res) => {
         res.json({ resumoHoje, mensagens });
     } catch (e) {
         res.status(500).json({ erro: e.message });
+    }
+});
+
+// Alerta de pagamento da Meta (ver registrarFalhaPagamentoMeta) — banner do
+// Painel de Controle e menu piscando. "Já resolvi" limpa todas as contas; se
+// a Meta recusar de novo, o alerta volta sozinho na próxima falha.
+app.get('/api/whatsapp-cloud/alerta-pagamento', async (req, res) => {
+    try {
+        res.json(alertaPagamentoParaPainel(await lerAlertaPagamentoMeta()));
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/whatsapp-cloud/alerta-pagamento/dispensar', async (req, res) => {
+    try {
+        await limparAlertaPagamentoMeta(undefined, 'dispensado no Painel de Controle');
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -7720,6 +7851,17 @@ app.post('/api/conversas/:telefone/enviar-arquivo', upload.single('arquivo'), as
         const numeroLimpo = telefone.replace('@c.us', '').replace('@lid', '');
 
         if (envio.configCloud) {
+            // Mesmo aviso do texto livre (/enviar): fora da janela de 24h a Meta
+            // aceita o arquivo na hora e recusa a entrega minutos depois
+            // ("Re-engagement message") — caso real em 03/12: dois PDFs que só
+            // chegaram reenviados pelo celular. Só manda se o operador confirmar.
+            if (req.body?.forcar !== '1' && !(await contatoRespondeuNasUltimas24h(numeroLimpo))) {
+                await descartarArquivo();
+                return res.status(409).json({
+                    codigo: 'fora_janela_24h',
+                    error: 'Esse contato não escreve há mais de 24h: arquivo pela API não chega. Mande pelo celular, ou mande antes uma mensagem do menu "/" (modelo aprovado) e espere ele responder.',
+                });
+            }
             const resultado = await enviarArquivoWhatsappCloud(numeroLimpo, {
                 buffer: await fs.promises.readFile(req.file.path),
                 mimeType: req.file.mimetype,

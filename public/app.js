@@ -702,6 +702,66 @@ try { const abaSalva = localStorage.getItem('painel_aba_roteamento'); if (abaSal
 carregarEstatisticas();
 
 // =====================================
+// ALERTA DE PAGAMENTO DA META — a Meta recusando as mensagens pagas
+// (templates, automações fora das 24h) porque a cobrança da conta falhou.
+// Banner no topo do Painel de Controle + menu piscando. Some sozinho quando
+// uma mensagem paga volta a ser entregue por aquela conta (servidor), ou no
+// botão "Já resolvi".
+// =====================================
+const alertaPagamentoMetaEl = document.getElementById('alerta-pagamento-meta');
+const navPainelControlePagamento = document.querySelector('.nav-btn[data-target="dashboard-section"]');
+
+function fmtDataHoraAlerta(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function aplicarAlertaPagamentoMeta(estado) {
+    const ativo = !!estado?.ativo;
+    navPainelControlePagamento?.classList.toggle('alerta-pagamento', ativo);
+    if (!alertaPagamentoMetaEl) return;
+    alertaPagamentoMetaEl.hidden = !ativo;
+    if (!ativo) { alertaPagamentoMetaEl.innerHTML = ''; return; }
+    const linhas = estado.contas.map(c =>
+        `<li><strong>${escHtmlPainel(c.rotulo)}</strong>: ${fmtNumPainel(c.total)} mensage${c.total === 1 ? 'm recusada' : 'ns recusadas'} desde ${fmtDataHoraAlerta(c.primeiro_em)} (última às ${fmtDataHoraAlerta(c.ultimo_em)})</li>`
+    ).join('');
+    alertaPagamentoMetaEl.innerHTML = `
+        <div class="alerta-pagamento-meta-titulo">🚨 A Meta está recusando as mensagens pagas por problema de PAGAMENTO</div>
+        <ul>${linhas}</ul>
+        <p>Templates e automações para quem está fora das 24h não estão chegando. Respostas dentro das 24h continuam funcionando.
+        Confira o cartão em <strong>Cobrança e pagamentos → Contas de mensagens</strong>. Este aviso some sozinho quando uma mensagem paga voltar a ser entregue.</p>
+        <div class="alerta-pagamento-meta-acoes">
+            <a class="btn-primary" href="https://business.facebook.com/billing_hub/accounts" target="_blank" rel="noopener">Abrir Cobrança da Meta</a>
+            <button type="button" class="btn-secondary" id="btn-alerta-pagamento-dispensar">Já resolvi</button>
+        </div>`;
+}
+
+async function carregarAlertaPagamentoMeta() {
+    try {
+        const res = await fetch('/api/whatsapp-cloud/alerta-pagamento');
+        if (res.ok) aplicarAlertaPagamentoMeta(await res.json());
+    } catch (_) { /* sem rede: fica o último estado mostrado */ }
+}
+
+alertaPagamentoMetaEl?.addEventListener('click', async (e) => {
+    if (!e.target.closest('#btn-alerta-pagamento-dispensar')) return;
+    try {
+        const res = await fetch('/api/whatsapp-cloud/alerta-pagamento/dispensar', { method: 'POST' });
+        if (!res.ok) throw new Error((await res.json()).error || 'Erro ao dispensar');
+        aplicarAlertaPagamentoMeta({ ativo: false, contas: [] });
+    } catch (err) {
+        showToast('Erro', err.message, 'error');
+    }
+});
+
+socket.on('alerta_pagamento_meta', (estado) => {
+    aplicarAlertaPagamentoMeta(estado);
+    if (estado?.novo) showToast('🚨 Problema de pagamento na Meta', 'A Meta começou a recusar as mensagens pagas. Veja o aviso no Painel de Controle.', 'error', 15000);
+});
+
+carregarAlertaPagamentoMeta();
+
+// =====================================
 // BOTÃO DESCONECTAR
 // =====================================
 if (btnDisconnect) {
@@ -765,6 +825,7 @@ navBtns.forEach(btn => {
         pageTitle.textContent = text;
         if (targetId === 'dashboard-section') {
             carregarEstatisticas();
+            carregarAlertaPagamentoMeta();
             loadDisparoNumeros();
             loadDisparoRoteamento();
             loadGympulseUsaWhatsappCloud();
@@ -2606,7 +2667,8 @@ function apiOficialStatusHtml(m) {
     const rotulo = m.manual ? ' (celular)' : '';
     const ack = m.ack === undefined || m.ack === null ? null : Number(m.ack);
     if (ack === null) return `🕓 Sem confirmação${rotulo}`;
-    if (ack === -1) return `<span style="color:var(--red)">⚠️ Falha${rotulo}</span>`;
+    if (ack === -1) return `<span style="color:var(--red)" title="${apiOficialEscapeHtml(m.erro_envio || 'Falha de entrega confirmada pela Meta')}">⚠️ Falha${rotulo}</span>`
+        + (m.erro_envio ? `<div style="font-size:.72rem;color:var(--text-3);white-space:normal;max-width:260px">${apiOficialEscapeHtml(m.erro_envio)}</div>` : '');
     if (ack === 1) return `✓ Enviado${rotulo}`;
     if (ack === 2) return `✓✓ Entregue${rotulo}`;
     return `<span style="color:#53bdeb">✓✓ Lida${rotulo}</span>`;
@@ -2676,6 +2738,7 @@ socket.on('mensagem_ack', (data) => {
     const alvo = apiOficialMensagens.find(m => m.id === data.id);
     if (!alvo) return;
     alvo.ack = data.ack;
+    alvo.erro_envio = data.erro || null;
     if (!document.getElementById('api-oficial-section')?.classList.contains('hidden')) renderApiOficialMensagens();
 });
 
@@ -5137,6 +5200,7 @@ const CM = (() => {
             <div class="${bubbleClass}">
                 ${senderLabel}
                 ${buildBubbleBodyHtml(m)}
+                ${falhouEnvio ? buildErroEnvioHtml(m.erro_envio) : ''}
                 <div class="bubble-time" data-ts="${m.ts}">${formatHoraCompleta(m.ts)}${buildAckHtml(m)}</div>
                 ${acoesHtml}
             </div>
@@ -5156,11 +5220,18 @@ const CM = (() => {
         if (m.direcao !== 'out') return '';
         const ack = m.ack === undefined || m.ack === null ? null : Number(m.ack);
         if (ack === null) return ` <span class="bubble-ack" title="Sem confirmação de entrega ainda">🕓</span>`;
-        if (ack < 0) return ` <span class="bubble-ack" style="color:var(--red)" title="Falha de entrega confirmada pelo WhatsApp">⚠️</span>`;
+        if (ack < 0) return ` <span class="bubble-ack" style="color:var(--red)" title="${escapeHtml(m.erro_envio ? `Não entregue: ${m.erro_envio}` : 'Falha de entrega confirmada pelo WhatsApp')}">⚠️</span>`;
         if (ack === 0) return ` <span class="bubble-ack" title="Enviando...">🕓</span>`;
         if (ack === 1) return ` <span class="bubble-ack" title="Enviado">✓</span>`;
         if (ack === 2) return ` <span class="bubble-ack" title="Entregue no aparelho">✓✓</span>`;
         return ` <span class="bubble-ack" style="color:#53bdeb" title="Lida">✓✓</span>`; // 3 lida, 4 áudio ouvido
+    }
+
+    // Motivo da Meta numa linha embaixo da bolha que não foi entregue (o
+    // servidor grava em conversas.erro_envio). Mensagem antiga, sem motivo
+    // gravado, fica só com o ⚠️.
+    function buildErroEnvioHtml(erro) {
+        return erro ? `<div class="bubble-erro-envio">⚠️ ${escapeHtml(erro)}</div>` : '';
     }
 
     function escapeHtml(str) {
@@ -5304,13 +5375,20 @@ const CM = (() => {
     }
 
     // ---- Anexa e envia um arquivo na conversa ativa ----
-    async function enviarArquivo(file) {
+    async function enviarArquivo(file, forcar = false) {
         if (!activePhone || !file) return;
+        const telefone = activePhone;
         try {
             const formData = new FormData();
+            if (forcar) formData.append('forcar', '1');
             formData.append('arquivo', file);
-            const res = await fetch(`/api/conversas/${encodeURIComponent(activePhone)}/enviar-arquivo`, { method: 'POST', body: formData });
+            const res = await fetch(`/api/conversas/${encodeURIComponent(telefone)}/enviar-arquivo`, { method: 'POST', body: formData });
             const data = await res.json();
+            // Contato fora da janela de 24h: mesmo aviso do texto (sendManual).
+            if (res.status === 409 && data.codigo === 'fora_janela_24h' && !forcar) {
+                if (confirm(`${data.error}\n\nEnviar mesmo assim?`) && activePhone === telefone) return enviarArquivo(file, true);
+                return;
+            }
             if (!res.ok) throw new Error(data.error || 'Erro ao enviar arquivo');
             // A bolha aparece via evento socket nova_mensagem
         } catch (err) {
@@ -5682,17 +5760,20 @@ const CM = (() => {
             const tempoHtml = corpo.querySelector('.bubble-time')?.outerHTML || '';
             const senderHtml = corpo.querySelector('.bubble-sender')?.outerHTML || '';
             const acoesHtml = corpo.querySelector('.bubble-acoes')?.outerHTML || '';
-            corpo.innerHTML = `${senderHtml}${buildBubbleBodyHtml(data)}${tempoHtml}${acoesHtml}`;
+            const erroHtml = corpo.querySelector('.bubble-erro-envio')?.outerHTML || '';
+            corpo.innerHTML = `${senderHtml}${buildBubbleBodyHtml(data)}${erroHtml}${tempoHtml}${acoesHtml}`;
         });
 
         // Confirmação real de entrega (✓/✓✓/✓✓azul) chegando ao vivo — troca só
         // o ícone, sem recarregar a bolha inteira.
-        socket.on('mensagem_ack', ({ id, telefone, ack }) => {
+        socket.on('mensagem_ack', ({ id, telefone, ack, erro }) => {
             if (activePhone !== telefone) return;
             const bolha = chatMessages?.querySelector(`.chat-bubble-wrap[data-msg-id="${id}"]`);
             const tempoEl = bolha?.querySelector('.bubble-time');
-            if (tempoEl) tempoEl.innerHTML = `${formatHoraCompleta(tempoEl.dataset.ts || '')}${buildAckHtml({ direcao: 'out', ack })}`;
+            if (tempoEl) tempoEl.innerHTML = `${formatHoraCompleta(tempoEl.dataset.ts || '')}${buildAckHtml({ direcao: 'out', ack, erro_envio: erro })}`;
             bolha?.querySelector('.chat-bubble')?.classList.toggle('falha-envio', Number(ack) < 0);
+            bolha?.querySelector('.bubble-erro-envio')?.remove();
+            if (Number(ack) < 0 && erro && tempoEl) tempoEl.insertAdjacentHTML('beforebegin', buildErroEnvioHtml(erro));
         });
 
         // Mensagem editada/excluída em OUTRA aba/sessão — reflete aqui também.

@@ -162,13 +162,32 @@ body.sidebar-collapsed #badge-nao-lidas {
 /* Alerta de Gastos estourado: item "Painel de Controle" em vermelho neon piscando
    (vence o verde do .active). Ver verificarAlertaGastos em app.js. */
 .nav-btn.alerta-gasto,
-.nav-btn.alerta-gasto.active {
+.nav-btn.alerta-gasto.active,
+.nav-btn.alerta-pagamento,
+.nav-btn.alerta-pagamento.active {
     color: #ff2d55;
     background: rgba(255, 45, 85, 0.16);
     font-weight: 700;
     animation: alertaGastoNeon 1s ease-in-out infinite;
 }
-.nav-btn.alerta-gasto.active::before { background: #ff2d55; box-shadow: 0 0 10px #ff2d55; }
+.nav-btn.alerta-gasto.active::before,
+.nav-btn.alerta-pagamento.active::before { background: #ff2d55; box-shadow: 0 0 10px #ff2d55; }
+/* A Meta recusando mensagens pagas por problema de cobrança (ver aplicarAlertaPagamentoMeta em app.js). */
+.alerta-pagamento-meta {
+    margin-bottom: 1rem;
+    padding: 1rem 1.2rem;
+    border-radius: 14px;
+    border: 1.5px solid #ff2d55;
+    background: rgba(255, 45, 85, 0.10);
+    color: var(--text-1);
+    font-size: .85rem;
+    line-height: 1.45;
+}
+.alerta-pagamento-meta[hidden] { display: none; }
+.alerta-pagamento-meta-titulo { font-weight: 800; color: #ff2d55; font-size: .95rem; margin-bottom: .4rem; }
+.alerta-pagamento-meta ul { margin: .2rem 0 .5rem 1.1rem; padding: 0; }
+.alerta-pagamento-meta p { margin: 0 0 .7rem; color: var(--text-2); }
+.alerta-pagamento-meta-acoes { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
 @keyframes alertaGastoNeon {
     0%, 100% { box-shadow: 0 0 4px #ff2d55, 0 0 12px rgba(255, 45, 85, 0.7), inset 0 0 6px rgba(255, 45, 85, 0.4); text-shadow: 0 0 6px #ff2d55, 0 0 14px #ff2d55; }
     50% { box-shadow: 0 0 0 transparent; text-shadow: none; background: rgba(255, 45, 85, 0.04); }
@@ -177,6 +196,14 @@ body.sidebar-collapsed #badge-nao-lidas {
 .chat-bubble.falha-envio {
     border: 1.5px solid var(--red) !important;
     box-shadow: 0 0 0 1px rgba(255, 59, 48, 0.25), 0 0 10px rgba(255, 59, 48, 0.25);
+}
+/* Motivo que a Meta deu para a falha (conversas.erro_envio), embaixo da bolha. */
+.bubble-erro-envio {
+    margin-top: .35rem;
+    font-size: .72rem;
+    line-height: 1.3;
+    color: var(--red);
+    white-space: normal;
 }
 .nav-btn.active::before {
     content: '';
