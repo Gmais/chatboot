@@ -2920,8 +2920,13 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
             receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, silencioso: comAtendente });
             return;
         }
-        // Imagem sem legenda de quem tem avaliação hoje: a IA confere se é o print de uma bioimpedância (em background; o resto segue igual).
-        if (tipo === 'image' && !texto && promessaMidia) talvezPrintBioimpedanciaSemLegenda({ numLimpo, nomeContato, promessaMidia });
+        // Imagem de quem tem avaliação hoje: a IA confere se é o print de uma bioimpedância. Sem legenda, em background (o robô
+        // não tem o que responder mesmo). Com legenda que não bateu acima ("segue", "meu resultado", a palavra escrita de outro
+        // jeito): espera a IA antes de o robô responder a legenda — se for o print, ele vai para a Agenda e a legenda não vira conversa.
+        if (tipo === 'image' && promessaMidia) {
+            if (!texto) talvezPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, legenda: null });
+            else if (await talvezPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, legenda: texto })) return;
+        }
         // Sem legenda nem transcrição não tem o que o robô responder — fica
         // só no Bate Papo pro atendente (mesmo comportamento do Principal).
         if (!texto) return;
@@ -14126,9 +14131,10 @@ async function responderFluxo(numLimpo, nomeContato, texto) {
 // O aluno sobe na balança da academia com o Fitdays no celular dele e manda o print aqui: com "bioimpedância" (ou "Fitdays")
 // na legenda, ou logo depois de escrever isso (o robô pede o print e espera 30 min). O print vai para a Agenda, ligado ao
 // cadastro com esse WhatsApp; a IA lê quando o professor abre a Nova Avaliação. Só API Oficial (como os outros fluxos).
-const PADRAO_BIOIMPEDANCIA = /bioimped|fit ?days/;
+// Aceita os erros de digitação comuns: "biopedancia", "bioinpedancia", "bioempedancia", "bio impedância", "bio-impedância".
+const PADRAO_BIOIMPEDANCIA = /bio[\s-]*[ie]?[mn]?[\s-]*p[ea]d|fit ?days/;
 // Legenda da imagem: aceita também "avaliação". Só vale para imagem, para não pegar mensagens de texto sobre agendar a avaliação.
-const PADRAO_LEGENDA_BIOIMPEDANCIA = /bioimped|fit ?days|avaliacao/;
+const PADRAO_LEGENDA_BIOIMPEDANCIA = /bio[\s-]*[ie]?[mn]?[\s-]*p[ea]d|fit ?days|avaliacao/;
 const BIOIMPEDANCIA_PEDIDO_VALIDADE_MS = 30 * 60 * 1000;
 const MIME_POR_EXTENSAO_IMAGEM = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const textoSemAcento = (t) => (t || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -14206,20 +14212,24 @@ async function temAvaliacaoHoje(numLimpo) {
 }
 
 // Só quem tem avaliação física marcada HOJE passa pela IA: sem avaliação no dia, a imagem não tem relação com ela
-// (e a IA nem é chamada — o custo fica nas poucas imagens dos alunos do dia).
-async function talvezPrintBioimpedanciaSemLegenda({ numLimpo, nomeContato, promessaMidia }) {
+// (e a IA nem é chamada — o custo fica nas poucas imagens dos alunos do dia). Devolve true quando a imagem era o print
+// e foi tratada (enviada para a Agenda); false em qualquer outro caso, inclusive erro (aí o robô segue o fluxo normal).
+async function talvezPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia, legenda }) {
+    const descricao = legenda ? `com a legenda "${legenda.slice(0, 40)}"` : 'sem legenda';
     try {
-        if (!(await temAvaliacaoHoje(numLimpo))) return;
+        if (!(await temAvaliacaoHoje(numLimpo))) return false;
         const mediaPath = await promessaMidia;
-        if (!mediaPath) return;
+        if (!mediaPath) return false;
         const arquivo = path.join(__dirname, 'public', mediaPath);
         const mimeType = MIME_POR_EXTENSAO_IMAGEM[path.extname(arquivo).slice(1).toLowerCase()];
-        if (!mimeType || !(await imagemEhBioimpedancia(arquivo, mimeType))) return;
-        console.log(`📊 Imagem sem legenda de ${numLimpo} reconhecida pela IA como bioimpedância.`);
+        if (!mimeType || !(await imagemEhBioimpedancia(arquivo, mimeType))) return false;
+        console.log(`📊 Imagem ${descricao} de ${numLimpo} reconhecida pela IA como bioimpedância.`);
         const comAtendente = !!(await db.get('SELECT 1 FROM conversas_humano WHERE telefone = ?', numLimpo));
         await receberPrintBioimpedancia({ numLimpo, nomeContato, promessaMidia: Promise.resolve(mediaPath), silencioso: comAtendente });
+        return true;
     } catch (e) {
-        console.error(`❌ Bioimpedância (${numLimpo}): não consegui conferir a imagem sem legenda: ${e.message}`);
+        console.error(`❌ Bioimpedância (${numLimpo}): não consegui conferir a imagem ${descricao}: ${e.message}`);
+        return false;
     }
 }
 
