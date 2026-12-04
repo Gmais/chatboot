@@ -3548,6 +3548,34 @@ function semInterno(status) {
     return publico;
 }
 
+// Quem é dono do app da Meta e da Página que o robô usa (só leitura): para achar o login do Facebook
+// que administra os dois quando ele não é o que está no navegador (03/12/2026).
+app.get('/api/instagram/donos', async (req, res) => {
+    try {
+        const { pageAccessToken, appSecret } = await obterConfigInstagram();
+        if (!pageAccessToken || !appSecret) return res.status(400).json({ error: 'Instagram não configurado.' });
+        const erros = [];
+        const appMeta = await passoGraph('app do token', () => graphRequest('GET', 'app', { accessToken: pageAccessToken }), erros);
+        const appToken = appMeta ? `${appMeta.id}|${appSecret}` : null;
+        const appInfo = appToken ? await passoGraph('dados do app', () => graphRequest('GET', appMeta.id, { params: { fields: 'name,contact_email,company,link,owner_business{id,name}' }, accessToken: appToken }), erros) : null;
+        const papeis = appToken ? await passoGraph('funções do app', () => graphRequest('GET', `${appMeta.id}/roles`, { accessToken: appToken }), erros) : null;
+        const funcoes = [];
+        for (const p of (papeis?.data || [])) {
+            const nome = await passoGraph(`nome do usuário ${p.user}`, () => graphRequest('GET', String(p.user), { params: { fields: 'name' }, accessToken: appToken }), erros);
+            funcoes.push({ usuario: p.user, nome: nome?.name || null, funcao: p.role });
+        }
+        const pagina = await passoGraph('dados da Página', () => graphRequest('GET', 'me', { params: { fields: 'id,name,username,link,business{id,name}' }, accessToken: pageAccessToken }), erros);
+        res.json({
+            app: appInfo ? { id: appMeta.id, nome: appInfo.name || null, email_contato: appInfo.contact_email || null, empresa: appInfo.company || null, portfolio_dono: appInfo.owner_business || null } : (appMeta ? { id: appMeta.id, nome: appMeta.name || null } : null),
+            funcoes_no_app: funcoes,
+            pagina: pagina ? { id: pagina.id, nome: pagina.name || null, usuario: pagina.username || null, portfolio_dono: pagina.business || null } : null,
+            erros,
+        });
+    } catch (e) {
+        res.status(400).json({ error: e.message });
+    }
+});
+
 app.get('/api/instagram/webhook-status', async (req, res) => {
     try {
         res.json(semInterno(await statusWebhookInstagram()));
