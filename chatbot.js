@@ -3576,6 +3576,55 @@ app.get('/api/instagram/donos', async (req, res) => {
     }
 });
 
+// Quem administra o portfólio dono da Página do robô (só leitura), usando os tokens que o robô já tem.
+// E-mails saem mascarados: a rota não tem login (03/12/2026).
+function mascararEmail(email) {
+    if (!email || !email.includes('@')) return email || null;
+    const [local, dominio] = email.split('@');
+    return `${local.slice(0, 3)}${'•'.repeat(Math.max(1, local.length - 3))}@${dominio}`;
+}
+
+app.get('/api/instagram/portfolio', async (req, res) => {
+    try {
+        const ig = await obterConfigInstagram();
+        const wa = await obterConfigWhatsappCloud();
+        const linhaBiz = await db.get("SELECT valor FROM configuracoes WHERE chave = 'whatsapp_cloud_business_id'");
+        const erros = [];
+        const pagina = ig.pageAccessToken ? await passoGraph('Página', () => graphRequest('GET', 'me', { params: { fields: 'id,name,business{id,name}' }, accessToken: ig.pageAccessToken }), erros) : null;
+        const businessId = req.query.business || pagina?.business?.id || linhaBiz?.valor || null;
+        const tokens = [];
+        for (const [nome, tok] of [['whatsapp', wa.accessToken], ['instagram', ig.pageAccessToken]]) {
+            if (!tok) continue;
+            const dbg = await passoGraph(`tipo do token ${nome}`, () => graphRequest('GET', 'debug_token', { params: { input_token: tok }, accessToken: tok }), erros);
+            const d = dbg?.data || {};
+            const eu = await passoGraph(`dono do token ${nome}`, () => graphRequest('GET', 'me', { params: { fields: 'id,name' }, accessToken: tok }), erros);
+            tokens.push({ nome, tipo: d.type || null, app: d.app_id || null, app_nome: d.application || null, valido: d.is_valid ?? null, escopos: d.scopes || [], dono: eu ? { id: eu.id, nome: eu.name || null } : null, _tok: tok });
+        }
+        let portfolio = null;
+        if (businessId) {
+            for (const t of tokens) {
+                const info = await passoGraph(`portfólio via token ${t.nome}`, () => graphRequest('GET', businessId, { params: { fields: 'id,name' }, accessToken: t._tok }), erros);
+                if (!info) continue;
+                const pessoas = await passoGraph(`pessoas via token ${t.nome}`, () => graphRequest('GET', `${businessId}/business_users`, { params: { fields: 'id,name,email,role', limit: '50' }, accessToken: t._tok }), erros);
+                const convites = await passoGraph(`convites via token ${t.nome}`, () => graphRequest('GET', `${businessId}/pending_users`, { params: { fields: 'id,email,role,status', limit: '50' }, accessToken: t._tok }), erros);
+                const sistema = await passoGraph(`usuários do sistema via token ${t.nome}`, () => graphRequest('GET', `${businessId}/system_users`, { params: { fields: 'id,name,role', limit: '50' }, accessToken: t._tok }), erros);
+                const igs = await passoGraph(`Instagram do portfólio via token ${t.nome}`, () => graphRequest('GET', `${businessId}/instagram_accounts`, { params: { fields: 'id,username', limit: '50' }, accessToken: t._tok }), erros);
+                portfolio = {
+                    id: info.id, nome: info.name || null, lido_com: t.nome,
+                    pessoas: (pessoas?.data || []).map(p => ({ nome: p.name || null, email: mascararEmail(p.email), funcao: p.role || null })),
+                    convites_pendentes: (convites?.data || []).map(c => ({ email: mascararEmail(c.email), funcao: c.role || null, status: c.status || null })),
+                    usuarios_do_sistema: (sistema?.data || []).map(s => ({ id: s.id, nome: s.name || null, funcao: s.role || null })),
+                    instagram: (igs?.data || []).map(i => ({ id: i.id, usuario: i.username || null })),
+                };
+                if (pessoas) break;
+            }
+        }
+        res.json({ pagina, business_id: businessId, tokens: tokens.map(({ _tok, ...t }) => t), portfolio, erros });
+    } catch (e) {
+        res.status(400).json({ error: e.message });
+    }
+});
+
 app.get('/api/instagram/webhook-status', async (req, res) => {
     try {
         res.json(semInterno(await statusWebhookInstagram()));
