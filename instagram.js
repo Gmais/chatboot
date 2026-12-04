@@ -17,8 +17,9 @@ const GRAPH_API_VERSION = 'v21.0';
 // corrigido em pacto.js nesta mesma base de código).
 const GRAPH_REQUEST_TIMEOUT_MS = 20000;
 
-function graphRequest(method, path, { params, body, accessToken } = {}) {
-    const url = new URL(path, `https://graph.facebook.com/${GRAPH_API_VERSION}/`);
+// host: 'graph.facebook.com' (Página/Facebook Login) ou 'graph.instagram.com' (conexão direta, Instagram Login).
+function graphRequest(method, path, { params, body, accessToken, host } = {}) {
+    const url = new URL(path, `https://${host || 'graph.facebook.com'}/${GRAPH_API_VERSION}/`);
     Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
     if (accessToken) url.searchParams.set('access_token', accessToken);
     const payload = body ? JSON.stringify(body) : null;
@@ -97,18 +98,19 @@ function verificarAssinaturaWebhook(rawBody, assinaturaHeader, appSecret) {
 
 // Reage com ❤️ a uma mensagem recebida (ex.: a menção no Story que chega como mensagem) — é o "curtir"
 // que a API permite; o contato vê o coração na menção dele.
-async function reagirMensagemInstagram(igsid, mid, accessToken) {
+async function reagirMensagemInstagram(igsid, mid, accessToken, host) {
     if (!accessToken) throw new Error('Instagram não configurado: falta o Page Access Token (ver Configurações).');
     return graphRequest('POST', 'me/messages', {
         accessToken,
+        host,
         body: { recipient: { id: igsid }, sender_action: 'react', payload: { message_id: mid, reaction: 'love' } },
     });
 }
 
 // Nome e @ do contato (o @ é usado para marcá-lo no repost). Sem cache: só é chamado a cada menção.
-async function obterPerfilInstagram(igsid, accessToken) {
+async function obterPerfilInstagram(igsid, accessToken, host) {
     try {
-        const r = await graphRequest('GET', igsid, { params: { fields: 'name,username' }, accessToken });
+        const r = await graphRequest('GET', igsid, { params: { fields: 'name,username' }, accessToken, host });
         return { nome: r?.name || r?.username || igsid, username: r?.username || null };
     } catch (e) {
         console.error(`Erro ao buscar o perfil do usuário Instagram ${igsid}:`, e.message);

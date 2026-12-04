@@ -2063,7 +2063,9 @@ app.post('/webhook/instagram', express.raw({ type: 'application/json' }), async 
     try {
         const { appSecret } = await obterConfigInstagram();
         const assinatura = req.headers['x-hub-signature-256'];
-        if (!verificarAssinaturaWebhook(req.body, assinatura, appSecret)) {
+        // Dois apps podem mandar para cá: o BotPro Planeta Corpo (via Página) e o ChatbootPro (conexão direta).
+        const segredos = [appSecret, process.env.INSTAGRAM_LOGIN_APP_SECRET, process.env.WA_APP_SECRET].filter(Boolean);
+        if (!segredos.some(seg => verificarAssinaturaWebhook(req.body, assinatura, seg))) {
             console.error('⚠️ Webhook do Instagram: assinatura inválida — evento ignorado.');
             return;
         }
@@ -2076,6 +2078,8 @@ app.post('/webhook/instagram', express.raw({ type: 'application/json' }), async 
 
 async function processarWebhookInstagram(payload) {
     if (payload?.object !== 'instagram') return;
+    const eventos = (payload.entry || []).reduce((n, e) => n + (e.messaging || []).length, 0);
+    console.log(`📩 Webhook do Instagram recebido: ${eventos} evento(s) de mensagem.`);
     for (const entry of payload.entry || []) {
         for (const evento of entry.messaging || []) {
             try {
@@ -2101,6 +2105,13 @@ async function processarWebhookInstagram(payload) {
 // Ligar/pausar e histórico: painel do Instagran (aba Academia). Chave compartilhada: REPOST_MENCAO_KEY (Railway e Vercel).
 // Sem limite por dia nem horário (decisão do Gilson, 30/11/2026). Qualquer falha fica no log; não afeta o robô.
 const INSTAGRAN_URL = process.env.INSTAGRAN_URL || 'https://redes-sociais-gilt-alpha.vercel.app';
+// Conexão direta (Instagram Login) quando existir; senão o token da Página (caminho antigo).
+async function acessoInstagramParaMencao() {
+    const direta = await obterConfigInstagramLogin();
+    if (direta.token) return { token: direta.token, host: 'graph.instagram.com' };
+    const { pageAccessToken } = await obterConfigInstagram();
+    return { token: pageAccessToken, host: undefined };
+}
 async function tratarMencaoStoryInstagram(evento, anexo) {
     const igsid = evento.sender?.id;
     const mid = evento.message?.mid;
@@ -2109,10 +2120,10 @@ async function tratarMencaoStoryInstagram(evento, anexo) {
     if (jaProcessado) return; // reentrega do mesmo evento
     await db.run('INSERT OR IGNORE INTO instagram_mensagens_processadas (mid) VALUES (?)', mid);
 
-    const { pageAccessToken } = await obterConfigInstagram();
-    const perfil = await obterPerfilInstagram(igsid, pageAccessToken);
+    const acesso = await acessoInstagramParaMencao();
+    const perfil = await obterPerfilInstagram(igsid, acesso.token, acesso.host);
     try {
-        await reagirMensagemInstagram(igsid, mid, pageAccessToken);
+        await reagirMensagemInstagram(igsid, mid, acesso.token, acesso.host);
     } catch (e) {
         console.log(`ℹ️ Menção no Story (${perfil.username || igsid}): não deu pra reagir com ❤️ (${e.message}).`);
     }
@@ -3678,6 +3689,199 @@ app.post('/api/instagram/webhook-assinar', async (req, res) => {
         const depois = await statusWebhookInstagram();
         console.log(`📸 Webhook do Instagram: ${feitos.length ? feitos.join('; ') : 'nada a corrigir'}${erros.length ? ' | erros: ' + erros.join('; ') : ''}`);
         res.json({ feitos, erros, depois: semInterno(depois) });
+    } catch (e) {
+        res.status(400).json({ error: e.message });
+    }
+});
+
+// =====================================
+// CONEXÃO DIRETA COM O INSTAGRAM (Instagram Login, app ChatbootPro) — 03/12/2026
+// =====================================
+// A Página "Planeta Corpo Club+" do app BotPro Planeta Corpo pertence a um portfólio a que nenhum login atual tem
+// acesso, então o Instagram da academia nunca pôde ser ligado a ela e a Meta nunca mandou as marcações. Aqui o
+// Instagram conecta direto no app ChatbootPro, sem Página: /instagram/conectar → login do Instagram →
+// /instagram/callback guarda o token (60 dias, renovado sozinho) e inscreve a conta no webhook "messages", que chega
+// no mesmo POST /webhook/instagram. Variáveis do Railway: INSTAGRAM_LOGIN_APP_ID e INSTAGRAM_LOGIN_APP_SECRET
+// ("ID do app do Instagram" e "Chave secreta do app do Instagram" no painel da Meta: ChatbootPro → Instagram →
+// Configuração da API com login do Instagram). Estado em GET /api/instagram/conexao-direta.
+const IG_LOGIN_ESCOPOS = 'instagram_business_basic,instagram_business_manage_messages';
+const IG_LOGIN_VALIDADE_PADRAO_S = 60 * 24 * 60 * 60;
+
+function igLoginRedirectUri() {
+    const dominio = process.env.RAILWAY_PUBLIC_DOMAIN;
+    return dominio ? `https://${dominio}/instagram/callback` : null;
+}
+
+async function obterConfigInstagramLogin() {
+    const rows = await db.all("SELECT chave, valor FROM configuracoes WHERE chave LIKE 'instagram_login_%'");
+    const c = {};
+    rows.forEach(r => c[r.chave] = r.valor);
+    return {
+        appId: process.env.INSTAGRAM_LOGIN_APP_ID || null,
+        appSecret: process.env.INSTAGRAM_LOGIN_APP_SECRET || null,
+        token: c.instagram_login_token || null,
+        userId: c.instagram_login_user_id || null,
+        username: c.instagram_login_username || null,
+        expira: c.instagram_login_expira || null,
+        renovado: c.instagram_login_renovado || null,
+        estado: c.instagram_login_state_token || null,
+    };
+}
+
+async function salvarConfigsInstagramLogin(pares) {
+    for (const [chave, valor] of Object.entries(pares)) {
+        await db.run('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', [chave, valor == null ? '' : String(valor)]);
+    }
+}
+
+function paginaSimplesInstagram(titulo, texto) {
+    const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)}</title></head>`
+        + `<body style="font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 16px;line-height:1.5"><h1 style="font-size:22px">${esc(titulo)}</h1><p>${esc(texto)}</p></body></html>`;
+}
+
+async function igLoginFetchJson(url, opcoes = {}) {
+    const r = await fetch(url, { ...opcoes, signal: AbortSignal.timeout(20000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error_message || j.error?.message || `HTTP ${r.status}`);
+    return j;
+}
+
+async function inscreverInstagramLoginNoWebhook(token) {
+    return graphRequest('POST', 'me/subscribed_apps', { params: { subscribed_fields: 'messages' }, accessToken: token, host: 'graph.instagram.com' });
+}
+
+app.get('/instagram/conectar', async (req, res) => {
+    try {
+        const cfg = await obterConfigInstagramLogin();
+        const redirect = igLoginRedirectUri();
+        if (!cfg.appId || !cfg.appSecret || !redirect) {
+            return res.status(503).send(paginaSimplesInstagram('Falta configurar', 'Faltam as variáveis INSTAGRAM_LOGIN_APP_ID e/ou INSTAGRAM_LOGIN_APP_SECRET no Railway.'));
+        }
+        const estado = `${Date.now()}.${require('crypto').randomBytes(16).toString('hex')}`;
+        await salvarConfigsInstagramLogin({ instagram_login_state_token: estado });
+        const url = new URL('https://www.instagram.com/oauth/authorize');
+        url.searchParams.set('client_id', cfg.appId);
+        url.searchParams.set('redirect_uri', redirect);
+        url.searchParams.set('response_type', 'code');
+        url.searchParams.set('scope', IG_LOGIN_ESCOPOS);
+        url.searchParams.set('state', estado);
+        url.searchParams.set('force_reauth', 'true');
+        res.redirect(url.toString());
+    } catch (e) {
+        res.status(500).send(paginaSimplesInstagram('Erro', e.message));
+    }
+});
+
+app.get('/instagram/callback', async (req, res) => {
+    try {
+        const cfg = await obterConfigInstagramLogin();
+        const { code, state } = req.query;
+        if (req.query.error_description || req.query.error) throw new Error(String(req.query.error_description || req.query.error));
+        const criadoEm = Number(String(state || '').split('.')[0]);
+        if (!code || !state || state !== cfg.estado || !(Date.now() - criadoEm < 15 * 60 * 1000)) {
+            throw new Error('Link expirado ou inválido. Abra /instagram/conectar de novo.');
+        }
+        await salvarConfigsInstagramLogin({ instagram_login_state_token: '' });
+
+        // 1) código → token curto (1h)
+        const curto = await igLoginFetchJson('https://api.instagram.com/oauth/access_token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                client_id: cfg.appId, client_secret: cfg.appSecret, grant_type: 'authorization_code',
+                redirect_uri: igLoginRedirectUri(), code: String(code).replace(/#_$/, ''),
+            }),
+        });
+        const tokenCurto = curto.access_token || curto.data?.[0]?.access_token;
+        if (!tokenCurto) throw new Error('A Meta não devolveu o token.');
+
+        // 2) token curto → token de 60 dias
+        const urlLongo = new URL('https://graph.instagram.com/access_token');
+        urlLongo.searchParams.set('grant_type', 'ig_exchange_token');
+        urlLongo.searchParams.set('client_secret', cfg.appSecret);
+        urlLongo.searchParams.set('access_token', tokenCurto);
+        const longo = await igLoginFetchJson(urlLongo);
+        if (!longo.access_token) throw new Error('A Meta não devolveu o token de 60 dias.');
+
+        // 3) qual conta é (user_id = o id que vem nos webhooks)
+        const eu = await graphRequest('GET', 'me', { params: { fields: 'user_id,username' }, accessToken: longo.access_token, host: 'graph.instagram.com' });
+        await salvarConfigsInstagramLogin({
+            instagram_login_token: longo.access_token,
+            instagram_login_user_id: eu.user_id || eu.id || '',
+            instagram_login_username: eu.username || '',
+            instagram_login_expira: new Date(Date.now() + (longo.expires_in || IG_LOGIN_VALIDADE_PADRAO_S) * 1000).toISOString(),
+            instagram_login_renovado: new Date().toISOString(),
+        });
+
+        // 4) inscreve a conta no webhook "messages" (Direct e marcação no Story)
+        let inscricao = 'ok';
+        try { await inscreverInstagramLoginNoWebhook(longo.access_token); } catch (e) { inscricao = `falhou: ${e.message}`; }
+        console.log(`📸 Instagram @${eu.username} conectado direto (Instagram Login, app ChatbootPro). Inscrição em "messages": ${inscricao}`);
+        res.send(paginaSimplesInstagram('Instagram conectado', `@${eu.username} está conectado ao robô. Inscrição nas mensagens: ${inscricao}. Pode fechar esta página.`));
+    } catch (e) {
+        console.error('❌ Conexão direta do Instagram:', e.message);
+        res.status(400).send(paginaSimplesInstagram('Não deu para conectar', e.message));
+    }
+});
+
+// Token de 60 dias: renova quando faltam menos de 20 (a Meta só renova token com mais de 24h).
+async function renovarTokenInstagramLogin() {
+    const cfg = await obterConfigInstagramLogin();
+    if (!cfg.token) return;
+    const faltam = cfg.expira ? new Date(cfg.expira).getTime() - Date.now() : 0;
+    const desdeUltima = cfg.renovado ? Date.now() - new Date(cfg.renovado).getTime() : Infinity;
+    if (faltam > 20 * 86400000 || desdeUltima < 86400000) return;
+    try {
+        const url = new URL('https://graph.instagram.com/refresh_access_token');
+        url.searchParams.set('grant_type', 'ig_refresh_token');
+        url.searchParams.set('access_token', cfg.token);
+        const j = await igLoginFetchJson(url);
+        if (!j.access_token) throw new Error('resposta sem token');
+        await salvarConfigsInstagramLogin({
+            instagram_login_token: j.access_token,
+            instagram_login_expira: new Date(Date.now() + (j.expires_in || IG_LOGIN_VALIDADE_PADRAO_S) * 1000).toISOString(),
+            instagram_login_renovado: new Date().toISOString(),
+        });
+        console.log('🔄 Token da conexão direta do Instagram renovado.');
+    } catch (e) {
+        console.error('❌ Não consegui renovar o token da conexão direta do Instagram:', e.message);
+    }
+}
+setInterval(() => renovarTokenInstagramLogin().catch(() => {}), 6 * 60 * 60 * 1000);
+
+// Estado da conexão direta (só leitura; o token nunca sai daqui).
+app.get('/api/instagram/conexao-direta', async (req, res) => {
+    try {
+        const cfg = await obterConfigInstagramLogin();
+        const erros = [];
+        const inscricao = cfg.token
+            ? await passoGraph('inscrição no webhook', () => graphRequest('GET', 'me/subscribed_apps', { accessToken: cfg.token, host: 'graph.instagram.com' }), erros)
+            : null;
+        res.json({
+            app_id_configurado: !!cfg.appId,
+            app_secret_configurado: !!cfg.appSecret,
+            redirect_uri: igLoginRedirectUri(),
+            conectado: !!cfg.token,
+            usuario: cfg.username,
+            user_id: cfg.userId,
+            expira: cfg.expira,
+            inscricao,
+            erros,
+        });
+    } catch (e) {
+        res.status(400).json({ error: e.message });
+    }
+});
+
+// Refaz a inscrição da conta conectada no webhook "messages".
+app.post('/api/instagram/conexao-direta/inscrever', async (req, res) => {
+    try {
+        const cfg = await obterConfigInstagramLogin();
+        if (!cfg.token) return res.status(400).json({ error: 'Nenhum Instagram conectado direto. Abra /instagram/conectar.' });
+        const r = await inscreverInstagramLoginNoWebhook(cfg.token);
+        console.log(`📸 Conexão direta do Instagram: inscrição em "messages" refeita (${JSON.stringify(r)}).`);
+        res.json({ ok: true, resposta: r });
     } catch (e) {
         res.status(400).json({ error: e.message });
     }
