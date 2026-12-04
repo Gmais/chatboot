@@ -3557,7 +3557,7 @@ app.get('/api/instagram/donos', async (req, res) => {
         const erros = [];
         const appMeta = await passoGraph('app do token', () => graphRequest('GET', 'app', { accessToken: pageAccessToken }), erros);
         const appToken = appMeta ? `${appMeta.id}|${appSecret}` : null;
-        const appInfo = appToken ? await passoGraph('dados do app', () => graphRequest('GET', appMeta.id, { params: { fields: 'name,contact_email,company,link,owner_business{id,name}' }, accessToken: appToken }), erros) : null;
+        const appInfo = appToken ? await passoGraph('dados do app', () => graphRequest('GET', appMeta.id, { params: { fields: 'name,contact_email,company,link' }, accessToken: appToken }), erros) : null;
         const papeis = appToken ? await passoGraph('funções do app', () => graphRequest('GET', `${appMeta.id}/roles`, { accessToken: appToken }), erros) : null;
         const funcoes = [];
         for (const p of (papeis?.data || [])) {
