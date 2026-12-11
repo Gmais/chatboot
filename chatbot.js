@@ -697,28 +697,42 @@ async function vincularTemplatesBotoesAFAprovados(statusPorNome) {
 
 // Template da cobrança do MQV (texto fixo, sem variáveis) — submetido 1x;
 // até aprovar, a cobrança tenta texto livre (ver enviarCobrancaMQV).
+// Dois templates: o antigo (link da Agenda, já submetido) segue para a cobrança com o MQV na Agenda; o novo (link do GymFit) é
+// submetido 1x com o MQV no GymFit. Cada um tem a sua chave de aprovação, então um não mexe no outro.
+// Função (e não constante) porque os nomes e links são declarados mais abaixo neste arquivo.
+function templatesCobrancaMQV() {
+    return [
+        { nome: NOME_TEMPLATE_COBRANCA_MQV, submetido: 'mqv_template_submetido', aprovado: 'mqv_template_aprovado', texto: () => textoCobrancaMQV(LINK_MQV_AGENDA) },
+        { nome: NOME_TEMPLATE_COBRANCA_MQV_GYMFIT, submetido: 'mqv_template_gymfit_submetido', aprovado: 'mqv_template_gymfit_aprovado', texto: () => textoCobrancaMQV(LINK_MQV_GYMFIT) },
+    ];
+}
+
 async function submeterTemplateCobrancaMQV() {
     if (!db) return;
-    try {
-        if (await db.get(`SELECT 1 FROM configuracoes WHERE chave = 'mqv_template_submetido'`)) return;
-        const configWhatsappCloud = await obterConfigWhatsappCloud();
-        if (!configWhatsappCloud.accessToken || !configWhatsappCloud.wabaId) return;
-        await criarTemplateWhatsappCloud(NOME_TEMPLATE_COBRANCA_MQV, 'UTILITY', textoCobrancaMQV(await linkMQVResponder()), [], configWhatsappCloud);
-        await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('mqv_template_submetido', '1')`);
-        console.log(`📨 Template "${NOME_TEMPLATE_COBRANCA_MQV}" (cobrança do MQV) submetido pra aprovação da Meta.`);
-    } catch (e) {
-        console.error('Erro ao submeter o template da cobrança do MQV:', e.message);
+    for (const t of templatesCobrancaMQV()) {
+        try {
+            if (await db.get(`SELECT 1 FROM configuracoes WHERE chave = ?`, [t.submetido])) continue;
+            const configWhatsappCloud = await obterConfigWhatsappCloud();
+            if (!configWhatsappCloud.accessToken || !configWhatsappCloud.wabaId) return;
+            await criarTemplateWhatsappCloud(t.nome, 'UTILITY', t.texto(), [], configWhatsappCloud);
+            await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, '1')`, [t.submetido]);
+            console.log(`📨 Template "${t.nome}" (cobrança do MQV) submetido pra aprovação da Meta.`);
+        } catch (e) {
+            console.error(`Erro ao submeter o template "${t.nome}" da cobrança do MQV:`, e.message);
+        }
     }
 }
 
 async function registrarAprovacaoTemplateCobrancaMQV(statusPorNome) {
-    const aprovado = statusPorNome.get(NOME_TEMPLATE_COBRANCA_MQV) === 'APPROVED';
-    const atual = (await db.get(`SELECT valor FROM configuracoes WHERE chave = 'mqv_template_aprovado'`))?.valor === '1';
-    if (aprovado === atual) return;
-    await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('mqv_template_aprovado', ?)`, aprovado ? '1' : '0');
-    console.log(aprovado
-        ? `✅ Template "${NOME_TEMPLATE_COBRANCA_MQV}" aprovado pela Meta — cobrança do MQV passa a sair por ele.`
-        : `⚠️ Template "${NOME_TEMPLATE_COBRANCA_MQV}" deixou de estar aprovado (${statusPorNome.get(NOME_TEMPLATE_COBRANCA_MQV) || 'não encontrado'}) — cobrança volta pro texto livre.`);
+    for (const t of templatesCobrancaMQV()) {
+        const aprovado = statusPorNome.get(t.nome) === 'APPROVED';
+        const atual = (await db.get(`SELECT valor FROM configuracoes WHERE chave = ?`, [t.aprovado]))?.valor === '1';
+        if (aprovado === atual) continue;
+        await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)`, [t.aprovado, aprovado ? '1' : '0']);
+        console.log(aprovado
+            ? `✅ Template "${t.nome}" aprovado pela Meta.`
+            : `⚠️ Template "${t.nome}" deixou de estar aprovado (${statusPorNome.get(t.nome) || 'não encontrado'}).`);
+    }
 }
 
 async function initDB() {
@@ -9663,6 +9677,8 @@ async function linkMQVResponder() {
 }
 const textoCobrancaMQV = (link) => `Verificamos que você não respondeu ao MQV, favor responder nesse link antes da avaliação: ${link}`;
 const NOME_TEMPLATE_COBRANCA_MQV = 'cobranca_mqv_avaliacao';
+// Template com o link do GymFit, usado quando o MQV está no GymFit (mqv_no_gymfit).
+const NOME_TEMPLATE_COBRANCA_MQV_GYMFIT = 'cobranca_mqv_gymfit';
 const MQV_VALIDADE_DIAS = 10;
 const MQV_TOTAL_COBRANCAS = 6;
 const MQV_JANELA_INICIO_MIN = 6 * 60; // 06:00
@@ -9741,10 +9757,14 @@ async function cobrancaMQVAtiva() {
 async function enviarCobrancaMQV(linha) {
     const configPrincipal = await obterConfigWhatsappCloud();
     if (!configPrincipal.accessToken || !configPrincipal.phoneNumberId) throw new Error('WhatsApp Business API não configurado.');
-    const templateAprovado = (await db.get("SELECT valor FROM configuracoes WHERE chave = 'mqv_template_aprovado'"))?.valor === '1';
+    const noGymfit = await mqvNoGymfit();
+    const tpl = noGymfit
+        ? { nome: NOME_TEMPLATE_COBRANCA_MQV_GYMFIT, aprovado: 'mqv_template_gymfit_aprovado' }
+        : { nome: NOME_TEMPLATE_COBRANCA_MQV, aprovado: 'mqv_template_aprovado' };
+    const templateAprovado = (await db.get(`SELECT valor FROM configuracoes WHERE chave = ?`, [tpl.aprovado]))?.valor === '1';
     const texto = textoCobrancaMQV(await linkMQVResponder());
     const resultado = templateAprovado
-        ? await enviarTemplateWhatsappCloud(linha.telefone, NOME_TEMPLATE_COBRANCA_MQV, [], configPrincipal)
+        ? await enviarTemplateWhatsappCloud(linha.telefone, tpl.nome, [], configPrincipal)
         : await enviarMensagemWhatsappCloud(linha.telefone, texto, await obterConfigWhatsappCloudPara(linha.telefone));
     const nome = await resolverNomeContato(linha.telefone);
     await registrarMensagemEnviada(linha.telefone, texto, nome, resultado?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
