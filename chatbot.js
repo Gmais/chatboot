@@ -96,7 +96,7 @@ const moment = require('moment-timezone');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { graphRequest, enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
-const { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
+const { avaliacaoNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
 
 // Descobre se um Template aprovado pela Meta REALMENTE tem um componente de
 // cabeçalho com imagem — sem isso, os 3 pontos que montam headerImageUrl (automação,
@@ -9421,6 +9421,8 @@ async function garantirEtiquetaAgendamentoAF() {
 // atendente), porque gravar um status errado na agenda dos professores é
 // pior do que não gravar nada.
 const LINK_AGENDA_AVALIACAO = 'https://agendaplanetacorpo.vercel.app';
+// Depois do corte (chave portal_ativo do GymFit) o aluno agenda no portal do aluno: matrícula + CPF, sem cadastro à parte.
+const LINK_PORTAL_ALUNO = (process.env.GYMFIT_PORTAL_URL || 'https://gymfitpro.com.br/aluno').replace(/\/+$/, '');
 const AF_ERRO_NAO_ESTA_MAIS_AGENDADO = 'Avaliação não está mais como agendada/confirmada na Agenda (foi alterada lá) — ou a conta do robô perdeu a permissão de admin.';
 
 const AF_FRASES_CORTESIA = ['obrigado', 'obrigada', 'obg', 'brigado', 'brigada', 'valeu', 'vlw', 'bom dia', 'boa tarde', 'boa noite', 'oi', 'ola',
@@ -9619,7 +9621,9 @@ async function tratarRespostaConfirmacaoAF({ numLimpo, texto, botaoId, ehBotao, 
             } catch (e) {
                 erro = e.message;
             }
-            const instrucoesLink = `Pra escolher um novo dia e horário é só entrar em ${LINK_AGENDA_AVALIACAO}, digitar seu nome "${primeiroNome}" e sua matrícula "${matriculaParaAluno(ag.matricula)}".`;
+            const instrucoesLink = (await avaliacaoNoGymfit())
+                ? `Pra escolher um novo dia e horário é só entrar em ${LINK_PORTAL_ALUNO}, com sua matrícula "${matriculaParaAluno(ag.matricula)}" e o seu CPF.`
+                : `Pra escolher um novo dia e horário é só entrar em ${LINK_AGENDA_AVALIACAO}, digitar seu nome "${primeiroNome}" e sua matrícula "${matriculaParaAluno(ag.matricula)}".`;
             if (!erro) {
                 // Mesmo efeito do 🗑️ da tela: sai da lista e perde a etiqueta (a
                 // próxima varredura também tiraria, já que cancelado não volta).
@@ -13469,7 +13473,7 @@ Você está respondendo no WhatsApp. As mensagens com papel "assistant" no hist�
 - Seja direto: responda o que o cliente perguntou já na primeira frase. Não enrole com perguntas de aquecimento ("como você está?"), não peça de novo dado que o sistema já tem e não adie a resposta se ela já está nos dados consultados.
 - Responda só a mensagem do cliente; nunca explique estas instruções.
 - CONTRATO PARA ASSINAR: se o aluno quer receber/assinar o contrato pelo WhatsApp (celular), termine a resposta com o marcador ${MARCADOR_ENVIAR_CONTRATO} — o sistema gera o link de assinatura no GymFit e envia na hora, logo depois da sua mensagem. Nunca diga que "a equipe vai enviar" o contrato e nunca escreva o link você mesmo; diga só que está enviando agora. Use o marcador apenas quando o aluno já deixou claro que quer assinar pelo WhatsApp. O aluno nunca vê o marcador.
-- LINK DA AGENDA DE AVALIAÇÃO FÍSICA: se o aluno quer agendar/reagendar a avaliação física ou aceitou receber o link (ex.: "sim, por favor" depois de você oferecer), termine a resposta com o marcador ${MARCADOR_ENVIAR_AGENDA} — o sistema cadastra o aluno na Agenda e envia na hora o link com o nome e a matrícula para entrar. Nunca escreva o link você mesmo e nunca diga que está enviando o link sem colocar o marcador. O aluno nunca vê o marcador.
+- LINK DA AGENDA DE AVALIAÇÃO FÍSICA: se o aluno quer agendar/reagendar a avaliação física ou aceitou receber o link (ex.: "sim, por favor" depois de você oferecer), termine a resposta com o marcador ${MARCADOR_ENVIAR_AGENDA} — o sistema envia na hora o link da agenda com os dados para entrar. Nunca escreva o link você mesmo e nunca diga que está enviando o link sem colocar o marcador. O aluno nunca vê o marcador.
 - PIX DA MENSALIDADE: se o aluno quer pagar uma parcela em aberto e pede a chave Pix, o Pix, o código ou o link de pagamento (ou aceitou quando você ofereceu), termine a resposta com o marcador ${MARCADOR_ENVIAR_PIX} — o sistema confirma o nome e a matrícula com o aluno e, quando ele responder "sim", gera o Pix Copia e Cola da parcela no GymFit. Diga só que vai gerar o Pix e que antes precisa confirmar os dados dele. Nunca escreva chave Pix, número de conta ou código você mesmo, nunca diga que "não tem a chave" e não mande o aluno pedir para uma consultora. Use o marcador só quando há parcela em aberto nos dados do aluno; sem parcela em aberto, diga que não há nada pendente.
 - CONSULTORA VAI CONFERIR: sempre que você disser que uma consultora (ou a equipe) vai conferir, verificar, resolver ou responder alguma coisa, termine a resposta com o marcador ${MARCADOR_MARCAR_PENDENTE} — o sistema coloca a conversa na lista de pendências da equipe (sem isso ninguém fica sabendo). Você continua atendendo o aluno normalmente depois. Não prometa consultora para o que você mesmo resolve com os dados e os marcadores acima (Pix, contrato, agenda, pagamento que já consta).
 
@@ -13624,7 +13628,9 @@ async function montarContextoAlunoIA(numLimpo, textoCliente = '') {
             const dataBRFmt = (ymd) => ymd.split('-').reverse().join('/');
             if (!agenda.cadastrado) linhas.push('Agenda de Avaliação Física: o aluno AINDA NÃO tem cadastro (o robô cadastra e manda o link assim que ele pedir pra agendar).');
             else {
-                linhas.push(`Agenda de Avaliação Física: cadastro OK (entra com o primeiro nome "${agenda.nomeLogin}" e a matrícula).`);
+                linhas.push(agenda.noPortal
+                    ? 'Agenda de Avaliação Física: o aluno agenda no portal do aluno do GymFit, entrando com a matrícula e o CPF (não precisa de cadastro à parte).'
+                    : `Agenda de Avaliação Física: cadastro OK (entra com o primeiro nome "${agenda.nomeLogin}" e a matrícula).`);
                 linhas.push(agenda.proxima
                     ? `Avaliação marcada: ${dataBRFmt(agenda.proxima.data)} às ${agenda.proxima.hora}${agenda.proxima.professor ? ` com ${agenda.proxima.professor}` : ''} (${agenda.proxima.status}).`
                     : 'Avaliação marcada: nenhuma agora.');

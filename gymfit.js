@@ -325,5 +325,6 @@ module.exports = {
     obterContratosPorMatricula: obterContratosPorMatriculaComCache,
     obterDetalheContrato, obterOperacoesContrato,
     obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm,
+    gymfitRequest, GymfitNaoEncontrado, // usados por agenda.js: depois do corte, a avaliação física é lida e gravada no GymFit
     GymfitErroDefinitivo
 };

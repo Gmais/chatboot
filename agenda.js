@@ -6,6 +6,28 @@ const AGENDA_ANON_KEY = process.env.AGENDA_ANON_KEY;
 const AGENDA_LOGIN_NOME = process.env.AGENDA_LOGIN_NOME;
 const AGENDA_LOGIN_SENHA = process.env.AGENDA_LOGIN_SENHA;
 
+// =====================================
+// CORTE PARA O GYMFIT
+// =====================================
+// A avaliação física está sendo absorvida pelo GymFit (portal do aluno). A chave do corte vive no GymFit
+// (avaliacao_config.portal_ativo) e o Chatboot só pergunta: desligada = tudo como sempre foi (Agenda); ligada = as
+// leituras e gravações abaixo vão para o GymFit, com as MESMAS formas de resposta, então o resto do chatbot não muda.
+// Fica na memória por 1 minuto; se o GymFit não responder, vale o último valor conhecido (começa em "Agenda").
+// O que ainda é da Agenda mesmo depois do corte: MQV (respostas e link), bioimpedância e o cadastro do aluno (clients) que o MQV usa.
+const { gymfitRequest, GymfitNaoEncontrado } = require('./gymfit');
+let corteAvaliacao = { valor: false, ate: 0 };
+async function avaliacaoNoGymfit() {
+    if (Date.now() < corteAvaliacao.ate) return corteAvaliacao.valor;
+    try {
+        const r = await gymfitRequest('GET', '/integrations/chatbot/avaliacao/config');
+        corteAvaliacao = { valor: r?.no_gymfit === true, ate: Date.now() + 60 * 1000 };
+    } catch (_) {
+        corteAvaliacao = { valor: corteAvaliacao.valor, ate: Date.now() + 15 * 1000 };
+    }
+    return corteAvaliacao.valor;
+}
+const PREFIXO_GYMFIT_AVALIACAO = '/integrations/chatbot/avaliacao';
+
 // Resolve o e-mail interno da conta a partir do "nome" de login (Supabase
 // Auth exige e-mail, mas esse sistema loga por nome — confirmado ao vivo:
 // find_user_email_by_name devolve a string do e-mail direto, sem wrapper)
@@ -41,6 +63,12 @@ async function agendaLogin() {
 // Busca as avaliações agendadas de um dia (padrão: hoje, fuso America/Sao_Paulo,
 // status "agendado,confirmado" — os únicos que ainda fazem sentido confirmar).
 async function buscarAgendaDoDia({ date, status } = {}) {
+    if (await avaliacaoNoGymfit()) {
+        const q = new URLSearchParams();
+        if (date) q.set('date', date);
+        if (status) q.set('status', status);
+        return gymfitRequest('GET', `${PREFIXO_GYMFIT_AVALIACAO}/dia?${q}`);
+    }
     const accessToken = await agendaLogin();
     const url = new URL(`${AGENDA_SUPABASE_URL}/functions/v1/chatbot-agenda-do-dia`);
     if (date) url.searchParams.set('date', date);
@@ -67,6 +95,11 @@ async function buscarAgendaDoDia({ date, status } = {}) {
 // atualizada, ou null quando nada bateu (status já mudou, id sumiu, ou a
 // conta perdeu a permissão — o RLS não dá erro, só não atualiza nada).
 async function atualizarStatusAgendamento(appointmentId, novoStatus) {
+    if (await avaliacaoNoGymfit()) {
+        // mesma regra: só muda quem ainda está agendado/confirmado; null quando nada bateu
+        const r = await gymfitRequest('POST', `${PREFIXO_GYMFIT_AVALIACAO}/agendamentos/${encodeURIComponent(appointmentId)}/status`, { status: novoStatus });
+        return r?.atualizado ? r.agendamento : null;
+    }
     const accessToken = await agendaLogin();
     const url = new URL(`${AGENDA_SUPABASE_URL}/rest/v1/appointments`);
     url.searchParams.set('id', `eq.${appointmentId}`);
@@ -134,6 +167,10 @@ async function buscarMQVsRecentes(desdeIso, accessToken = null) {
 // nesse meio tempo não pode receber cobrança.
 async function buscarAgendamentosPorIds(ids, accessToken = null) {
     if (!ids.length) return [];
+    if (await avaliacaoNoGymfit()) {
+        const r = await gymfitRequest('GET', `${PREFIXO_GYMFIT_AVALIACAO}/agendamentos?ids=${ids.map(encodeURIComponent).join(',')}`);
+        return r?.agendamentos || [];
+    }
     const token = accessToken || await agendaLogin();
     return agendaGet(token, 'appointments', { select: 'id,status,date,time', id: `in.(${ids.join(',')})` });
 }
@@ -216,6 +253,16 @@ async function garantirAlunoNaAgenda({ primeiroNome, nomeCompleto, matricula, wh
 async function consultarAlunoNaAgenda(matricula) {
     const chave = semZerosMatricula(matricula);
     if (!chave) return null;
+    if (await avaliacaoNoGymfit()) {
+        // sem cadastro à parte: o aluno entra no portal do GymFit com matrícula e CPF (noPortal avisa quem monta o texto da IA)
+        try {
+            const r = await gymfitRequest('GET', `/integrations/chatbot/alunos/${encodeURIComponent(chave)}/avaliacao`);
+            return { cadastrado: true, noPortal: true, nomeLogin: null, proxima: r?.proxima || null, ultimaRealizada: r?.ultima_realizada || null };
+        } catch (e) {
+            if (e instanceof GymfitNaoEncontrado) return null;
+            throw e;
+        }
+    }
     const token = await agendaLogin();
     const perfis = (await agendaGet(token, 'profiles', { select: 'user_id,name,matricula', matricula: `ilike.*${chave}`, limit: '20' }))
         .filter(p => semZerosMatricula(p.matricula) === chave);
@@ -268,6 +315,10 @@ async function enviarBioimpedanciaParaAgenda({ telefone, buffer, mimeType }) {
 
 // O aluno com esse WhatsApp tem avaliação física hoje (não cancelada)? Pergunta à Agenda (chatboot_tem_avaliacao_hoje).
 async function temAvaliacaoHojeNaAgenda(telefone) {
+    if (await avaliacaoNoGymfit()) {
+        const r = await gymfitRequest('GET', `${PREFIXO_GYMFIT_AVALIACAO}/tem-hoje?telefone=${encodeURIComponent(String(telefone))}`);
+        return r?.tem === true;
+    }
     const token = await agendaLogin();
     const res = await fetch(`${AGENDA_SUPABASE_URL}/rest/v1/rpc/chatboot_tem_avaliacao_hoje`, {
         method: 'POST',
@@ -279,4 +330,4 @@ async function temAvaliacaoHojeNaAgenda(telefone) {
     return corpo === true;
 }
 
-module.exports = { consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda };
+module.exports = { avaliacaoNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda };
