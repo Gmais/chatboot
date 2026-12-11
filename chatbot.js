@@ -9422,7 +9422,7 @@ async function garantirEtiquetaAgendamentoAF() {
 // pior do que não gravar nada.
 const LINK_AGENDA_AVALIACAO = 'https://agendaplanetacorpo.vercel.app';
 // Depois do corte (chave portal_ativo do GymFit) o aluno agenda no portal do aluno: matrícula + CPF, sem cadastro à parte.
-const LINK_PORTAL_ALUNO = (process.env.GYMFIT_PORTAL_URL || 'https://gymfitpro.com.br/aluno').replace(/\/+$/, '');
+const LINK_PORTAL_ALUNO = (process.env.GYMFIT_PORTAL_URL || 'https://www.gymfitpro.com.br/aluno').replace(/\/+$/, '');
 const AF_ERRO_NAO_ESTA_MAIS_AGENDADO = 'Avaliação não está mais como agendada/confirmada na Agenda (foi alterada lá) — ou a conta do robô perdeu a permissão de admin.';
 
 const AF_FRASES_CORTESIA = ['obrigado', 'obrigada', 'obg', 'brigado', 'brigada', 'valeu', 'vlw', 'bom dia', 'boa tarde', 'boa noite', 'oi', 'ola',
