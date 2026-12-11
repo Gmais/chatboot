@@ -3806,6 +3806,11 @@ function aplicarAlertaGastos(status, preencherCampos = false) {
         }
     }
     if (!alertaGastosStatus) return;
+    // Horário da última resposta da Meta (o mais antigo dos períodos) — mostra que o card anda sozinho.
+    const consultas = ['dia', 'semana', 'mes'].map(p => status.periodos[p]?.consultado_em).filter(Boolean);
+    const rodapeConsulta = consultas.length
+        ? `<div class="dash-mini" style="text-align:right" title="Atualiza sozinho, sem precisar recarregar a página">Meta consultada às ${new Date(Math.min(...consultas)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div>`
+        : '';
     alertaGastosStatus.innerHTML = ['dia', 'semana', 'mes'].map(p => {
         const s = status.periodos[p] || {};
         const rotulo = ROTULO_PERIODO_ALERTA[p];
@@ -3828,15 +3833,20 @@ function aplicarAlertaGastos(status, preencherCampos = false) {
                 <div class="dash-mini">${aviso}</div>
             </div>
         `;
-    }).join('');
+    }).join('') + rodapeConsulta;
 }
 
+let verificandoAlertaGastos = false;
 async function verificarAlertaGastos(preencherCampos = false) {
+    // Uma consulta por vez: se o servidor ainda estiver esperando a Meta, não empilha outra.
+    if (verificandoAlertaGastos) return;
+    verificandoAlertaGastos = true;
     try {
         const res = await fetch('/api/alerta-gastos');
         if (!res.ok) return;
         aplicarAlertaGastos(await res.json(), preencherCampos);
     } catch (_) { /* sem rede agora: tenta na próxima rodada */ }
+    finally { verificandoAlertaGastos = false; }
 }
 
 btnAlertaGastosSalvar?.addEventListener('click', async () => {
@@ -3856,9 +3866,12 @@ btnAlertaGastosSalvar?.addEventListener('click', async () => {
     }
 });
 
-// Confere ao abrir o painel e a cada 5 min, em qualquer tela (o custo no servidor tem cache de 10 min).
+// Confere ao abrir o painel e a cada 1 min, em qualquer tela (o servidor responde do cache:
+// 3 min pra "Hoje", 10 min pra semana/mês). Aba em segundo plano não consulta; ao voltar pra
+// ela confere na hora, em vez de mostrar o valor de quando saiu.
 verificarAlertaGastos(true);
-setInterval(() => verificarAlertaGastos(false), 5 * 60 * 1000);
+setInterval(() => { if (!document.hidden) verificarAlertaGastos(false); }, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) verificarAlertaGastos(false); });
 
 // =====================================
 // GYMPULSE — liga/desliga geral das mensagens (botão no fim do card de Roteamento)

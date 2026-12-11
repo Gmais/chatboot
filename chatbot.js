@@ -12191,6 +12191,10 @@ const TEMPLATES_GYMPULSE_CUSTO = ['resumo_treino_diario', 'resumo_treino_semanal
     'gympulse_boas_vindas_engajamento', 'gympulse_marco_pontos', 'gympulse_subiu_nivel', 'gympulse_fitcoins', 'gympulse_ranking'];
 const custosEnvioCache = new Map(); // periodo → { em, dados }
 const CUSTOS_ENVIO_CACHE_MS = 10 * 60 * 1000;
+// "Hoje" é o período que acende o alerta do menu e o que mais muda: cache curto
+// (consulta leva ~7s). Semana e mês seguem em 10 min (consulta bem mais pesada).
+const CUSTOS_ENVIO_CACHE_DIA_MS = 3 * 60 * 1000;
+const ttlCacheCustosEnvio = periodo => (periodo === 'dia' ? CUSTOS_ENVIO_CACHE_DIA_MS : CUSTOS_ENVIO_CACHE_MS);
 
 async function wabasParaCusto() {
     const principal = await obterConfigWhatsappCloud();
@@ -12312,7 +12316,7 @@ function custosDoCache(cache) {
 async function custosEnvioComCache(periodo, { forcar = false, debug = false } = {}) {
     const cache = custosEnvioCache.get(periodo);
     const referencia = cache ? (cache.falhaEm || cache.em) : 0;
-    if (cache && !forcar && !debug && Date.now() - referencia < CUSTOS_ENVIO_CACHE_MS) return custosDoCache(cache);
+    if (cache && !forcar && !debug && Date.now() - referencia < ttlCacheCustosEnvio(periodo)) return custosDoCache(cache);
     const { amostras, ...dados } = await calcularCustosEnvio(periodo, debug);
     const falhaPrincipal = dados.erros.find(e => e.origem === 'principal');
     if (!falhaPrincipal) {
@@ -12332,8 +12336,8 @@ async function custosEnvioComCache(periodo, { forcar = false, debug = false } = 
 // Consultar a Meta pros 3 períodos leva ~80s (dezenas de chamadas). Renova o
 // cache em segundo plano a cada 9 min (antes dos 10 de validade), pra tela e o
 // Alerta de Gastos sempre responderem do cache em vez de esperar a Meta.
-async function renovarCacheCustosEnvio() {
-    for (const p of Object.keys(DIAS_POR_PERIODO_CUSTO)) {
+async function renovarCacheCustosEnvio(periodos = Object.keys(DIAS_POR_PERIODO_CUSTO)) {
+    for (const p of periodos) {
         try { await custosEnvioComCache(p, { forcar: true }); }
         catch (e) { console.log(`ℹ️ Custos de envio: renovação do cache (${p}) falhou — ${e.message}`); }
     }
@@ -12341,6 +12345,8 @@ async function renovarCacheCustosEnvio() {
 setTimeout(() => {
     renovarCacheCustosEnvio();
     setInterval(renovarCacheCustosEnvio, 9 * 60 * 1000);
+    // "Hoje" renova sozinho a cada 2,5 min (cache dele vale 3), pro card do painel andar sem F5.
+    setInterval(() => renovarCacheCustosEnvio(['dia']), 150 * 1000);
 }, 60 * 1000);
 
 // Contador de mensagens enviadas por Automação (coluna do Roteamento). Dia = hoje
@@ -12422,7 +12428,8 @@ async function statusAlertaGastos() {
             moeda = moeda || dados.moeda;
             const gasto = gastoDoPeriodo(dados);
             const atingido = gasto >= limites[p];
-            periodos[p] = { limite: limites[p], gasto, atingido, fonte: dados.total_conta ? 'conta' : 'modelos', desatualizado: !!dados.desatualizado, atualizado_em: dados.atualizado_em || null };
+            // consultado_em = quando a Meta respondeu pela última vez (o cache guarda o último valor bom).
+            periodos[p] = { limite: limites[p], gasto, atingido, fonte: dados.total_conta ? 'conta' : 'modelos', desatualizado: !!dados.desatualizado, atualizado_em: dados.atualizado_em || null, consultado_em: custosEnvioCache.get(p)?.em || null };
             if (p === 'dia') estourado = atingido;
         } catch (e) {
             periodos[p] = { limite: limites[p], erro: e.message };
