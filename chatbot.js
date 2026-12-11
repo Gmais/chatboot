@@ -96,7 +96,7 @@ const moment = require('moment-timezone');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { graphRequest, enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
-const { avaliacaoNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
+const { avaliacaoNoGymfit, mqvNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
 
 // Descobre se um Template aprovado pela Meta REALMENTE tem um componente de
 // cabeçalho com imagem — sem isso, os 3 pontos que montam headerImageUrl (automação,
@@ -703,7 +703,7 @@ async function submeterTemplateCobrancaMQV() {
         if (await db.get(`SELECT 1 FROM configuracoes WHERE chave = 'mqv_template_submetido'`)) return;
         const configWhatsappCloud = await obterConfigWhatsappCloud();
         if (!configWhatsappCloud.accessToken || !configWhatsappCloud.wabaId) return;
-        await criarTemplateWhatsappCloud(NOME_TEMPLATE_COBRANCA_MQV, 'UTILITY', TEXTO_COBRANCA_MQV, [], configWhatsappCloud);
+        await criarTemplateWhatsappCloud(NOME_TEMPLATE_COBRANCA_MQV, 'UTILITY', textoCobrancaMQV(await linkMQVResponder()), [], configWhatsappCloud);
         await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('mqv_template_submetido', '1')`);
         console.log(`📨 Template "${NOME_TEMPLATE_COBRANCA_MQV}" (cobrança do MQV) submetido pra aprovação da Meta.`);
     } catch (e) {
@@ -9594,7 +9594,7 @@ async function tratarRespostaConfirmacaoAF({ numLimpo, texto, botaoId, ehBotao, 
                     console.error(`Agenda de Avaliação: não deu pra conferir o MQV de ${ag.nome || numLimpo} — lembrete enviado mesmo assim:`, e.message);
                 }
                 if (!mqvRespondidoEm) {
-                    await enviarTextoRespostaAF(numLimpo, `Não esqueça de responder ao questionário MQV 📝\nEntre nesse link para responder: ${LINK_MQV_RESPONDER}`, nomeContato);
+                    await enviarTextoRespostaAF(numLimpo, `Não esqueça de responder ao questionário MQV 📝\nEntre nesse link para responder: ${await linkMQVResponder()}`, nomeContato);
                 }
             }
             if (erro) await encaminharParaEquipeAF(numLimpo);
@@ -9655,8 +9655,13 @@ async function tratarRespostaConfirmacaoAF({ numLimpo, texto, botaoId, ehBotao, 
 // 06:00 → 17h…22h da véspera; às 08:00 → 19h…22h da véspera + 6h e 7h).
 // Antes de CADA envio a Agenda é consultada de novo (MQV e status do
 // agendamento): respondeu, cancelou ou remarcou → não manda.
-const LINK_MQV_RESPONDER = `${LINK_AGENDA_AVALIACAO}/mqv/responder`;
-const TEXTO_COBRANCA_MQV = `Verificamos que você não respondeu ao MQV, favor responder nesse link antes da avaliação: ${LINK_MQV_RESPONDER}`;
+// Link do MQV: o GymFit quando o MQV já vive lá (mqv_no_gymfit); até lá, a Agenda. O endereço do GymFit é o do portal sem /aluno.
+const LINK_MQV_GYMFIT = `${LINK_PORTAL_ALUNO.replace(/\/aluno$/, '')}/mqv/responder`;
+const LINK_MQV_AGENDA = `${LINK_AGENDA_AVALIACAO}/mqv/responder`;
+async function linkMQVResponder() {
+    return (await mqvNoGymfit()) ? LINK_MQV_GYMFIT : LINK_MQV_AGENDA;
+}
+const textoCobrancaMQV = (link) => `Verificamos que você não respondeu ao MQV, favor responder nesse link antes da avaliação: ${link}`;
 const NOME_TEMPLATE_COBRANCA_MQV = 'cobranca_mqv_avaliacao';
 const MQV_VALIDADE_DIAS = 10;
 const MQV_TOTAL_COBRANCAS = 6;
@@ -9737,11 +9742,12 @@ async function enviarCobrancaMQV(linha) {
     const configPrincipal = await obterConfigWhatsappCloud();
     if (!configPrincipal.accessToken || !configPrincipal.phoneNumberId) throw new Error('WhatsApp Business API não configurado.');
     const templateAprovado = (await db.get("SELECT valor FROM configuracoes WHERE chave = 'mqv_template_aprovado'"))?.valor === '1';
+    const texto = textoCobrancaMQV(await linkMQVResponder());
     const resultado = templateAprovado
         ? await enviarTemplateWhatsappCloud(linha.telefone, NOME_TEMPLATE_COBRANCA_MQV, [], configPrincipal)
-        : await enviarMensagemWhatsappCloud(linha.telefone, TEXTO_COBRANCA_MQV, await obterConfigWhatsappCloudPara(linha.telefone));
+        : await enviarMensagemWhatsappCloud(linha.telefone, texto, await obterConfigWhatsappCloudPara(linha.telefone));
     const nome = await resolverNomeContato(linha.telefone);
-    await registrarMensagemEnviada(linha.telefone, TEXTO_COBRANCA_MQV, nome, resultado?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
+    await registrarMensagemEnviada(linha.telefone, texto, nome, resultado?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud', true);
 }
 
 let cobrancaMQVRodando = false;
@@ -9767,7 +9773,8 @@ async function processarCobrancaMQV() {
 
         // Sem conseguir conferir na Agenda, não manda nada (tenta de novo no
         // próximo ciclo, dentro da tolerância) — nunca cobra no escuro.
-        const accessToken = await agendaLogin();
+        // Com o MQV no GymFit não há o que logar na Agenda para ler o MQV (agendamentos também saem de lá quando a agenda estiver no GymFit).
+        const accessToken = (await mqvNoGymfit()) ? null : await agendaLogin();
         const [mqvs, agendamentos] = await Promise.all([
             buscarMQVsRecentes(inicioBuscaMQV(), accessToken),
             buscarAgendamentosPorIds(devidas.map(d => d.linha.appointment_id), accessToken),

@@ -15,16 +15,24 @@ const AGENDA_LOGIN_SENHA = process.env.AGENDA_LOGIN_SENHA;
 // Fica na memória por 1 minuto; se o GymFit não responder, vale o último valor conhecido (começa em "Agenda").
 // O que ainda é da Agenda mesmo depois do corte: MQV (respostas e link), bioimpedância e o cadastro do aluno (clients) que o MQV usa.
 const { gymfitRequest, GymfitNaoEncontrado } = require('./gymfit');
-let corteAvaliacao = { valor: false, ate: 0 };
-async function avaliacaoNoGymfit() {
-    if (Date.now() < corteAvaliacao.ate) return corteAvaliacao.valor;
+// Dois cortes independentes, lidos da mesma resposta: no_gymfit (agenda) e mqv_no_gymfit (MQV, ligado depois da cópia do MQV).
+let corteAvaliacao = { valor: false, mqv: false, ate: 0 };
+async function lerCorteAvaliacao() {
+    if (Date.now() < corteAvaliacao.ate) return corteAvaliacao;
     try {
         const r = await gymfitRequest('GET', '/integrations/chatbot/avaliacao/config');
-        corteAvaliacao = { valor: r?.no_gymfit === true, ate: Date.now() + 60 * 1000 };
+        corteAvaliacao = { valor: r?.no_gymfit === true, mqv: r?.mqv_no_gymfit === true, ate: Date.now() + 60 * 1000 };
     } catch (_) {
-        corteAvaliacao = { valor: corteAvaliacao.valor, ate: Date.now() + 15 * 1000 };
+        corteAvaliacao = { ...corteAvaliacao, ate: Date.now() + 15 * 1000 };
     }
-    return corteAvaliacao.valor;
+    return corteAvaliacao;
+}
+async function avaliacaoNoGymfit() {
+    return (await lerCorteAvaliacao()).valor;
+}
+// MQV no GymFit: o aluno responde pelo link do GymFit e a cobrança lê de lá. Desligado, tudo segue como era (Agenda).
+async function mqvNoGymfit() {
+    return (await lerCorteAvaliacao()).mqv;
 }
 const PREFIXO_GYMFIT_AVALIACAO = '/integrations/chatbot/avaliacao';
 
@@ -148,6 +156,10 @@ async function agendaGet(accessToken, tabela, params) {
 // cadastro, não ao aluno da agenda (profiles); quem chama cruza os dois pela
 // matrícula/WhatsApp, igual a própria Agenda faz (src/lib/agenda-match.ts).
 async function buscarMQVsRecentes(desdeIso, accessToken = null) {
+    if (await mqvNoGymfit()) {
+        const r = await gymfitRequest('GET', `${PREFIXO_GYMFIT_AVALIACAO}/mqvs?desde=${encodeURIComponent(desdeIso)}`);
+        return (r?.mqvs || []).map(m => ({ created_at: m.created_at, matricula: m.matricula ?? null, whatsapp: m.whatsapp ?? null }));
+    }
     const token = accessToken || await agendaLogin();
     const linhas = await agendaGet(token, 'mqv_responses', {
         select: 'created_at,client:clients(pacto_matricula,whatsapp)',
@@ -330,4 +342,4 @@ async function temAvaliacaoHojeNaAgenda(telefone) {
     return corpo === true;
 }
 
-module.exports = { avaliacaoNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda };
+module.exports = { avaliacaoNoGymfit, mqvNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda };
