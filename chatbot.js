@@ -96,7 +96,7 @@ const moment = require('moment-timezone');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { graphRequest, enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
-const { avaliacaoNoGymfit, mqvNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, garantirAlunoNaAgenda, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
+const { avaliacaoNoGymfit, mqvNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
 
 // Descobre se um Template aprovado pela Meta REALMENTE tem um componente de
 // cabeçalho com imagem — sem isso, os 3 pontos que montam headerImageUrl (automação,
@@ -13660,7 +13660,7 @@ async function montarContextoAlunoIA(numLimpo, textoCliente = '') {
         }
         if (agenda) {
             const dataBRFmt = (ymd) => ymd.split('-').reverse().join('/');
-            if (!agenda.cadastrado) linhas.push('Agenda de Avaliação Física: o aluno AINDA NÃO tem cadastro (o robô cadastra e manda o link assim que ele pedir pra agendar).');
+            if (!agenda.cadastrado) linhas.push('Agenda de Avaliação Física: o aluno AINDA NÃO tem cadastro (o robô manda o link do portal do GymFit assim que ele pedir pra agendar).');
             else {
                 linhas.push(agenda.noPortal
                     ? 'Agenda de Avaliação Física: o aluno agenda no portal do aluno do GymFit, entrando com a matrícula e o CPF (não precisa de cadastro à parte).'
@@ -14362,18 +14362,12 @@ async function tratarInteresseAvaliacaoFisica({ msg, numLimpo, texto, telefoneRe
         if (!nomeGymfit) { console.log(`ℹ️ Interesse em avaliação (${numLimpo}): matrícula ${matricula} não encontrada no GymFit.`); return false; }
         const primeiroNome = nomeGymfit.split(/\s+/)[0].toLowerCase().replace(/^./, c => c.toUpperCase());
 
-        const agenda = await garantirAlunoNaAgenda({
-            primeiroNome,
-            nomeCompleto: nomeGymfit,
-            matricula: matriculaParaAluno(matricula), // vira a senha da conta nova na Agenda: a mesma que vai na mensagem
-            whatsapp: numLimpo.replace(/\D/g, ''),
-            nascimento: aluno.pessoa?.datanasc ? String(aluno.pessoa.datanasc).slice(0, 10) : null,
-        });
-        console.log(`📅 Interesse em avaliação (${numLimpo}): ${agenda.criado ? 'aluno cadastrado na Agenda' : 'aluno já tinha cadastro na Agenda'} — mandando ${NOME_MENSAGEM_AGENDAMENTO_MQV}.`);
+        // O aluno agenda pelo portal do GymFit (login matrícula + CPF): não há conta a criar na Agenda nem senha a mandar.
+        console.log(`📅 Interesse em avaliação (${numLimpo}): mandando ${NOME_MENSAGEM_AGENDAMENTO_MQV} (portal do GymFit).`);
 
         const comDados = msgPers.texto
-            .replace(/\[nome\]|{nome}/gi, agenda.nomeLogin)
-            .replace(/\[matricula\]|{matricula}/gi, matriculaParaAluno(agenda.matriculaLogin)); // conta antiga com "006666" também entra com "6666" (o login da Agenda aceita com e sem zeros)
+            .replace(/\[nome\]|{nome}/gi, primeiroNome)
+            .replace(/\[matricula\]|{matricula}/gi, matriculaParaAluno(matricula));
         const textoFinal = await substituirPlaceholdersPessoais(comDados, numLimpo);
         const sent = await enviarRespostaCanal(canal, msg, telefoneReal, textoFinal);
         if (!sent) return false;
