@@ -14725,6 +14725,13 @@ async function agendarFallbackHumano(msg, numLimpo, texto, telefoneReal, nomeCon
 // manter conversa de verdade com o cliente, só serve pra mandar a leva de
 // broadcast; a partir da primeira resposta do cliente, a conversa passa a
 // ser tratada (e respondida) pelo número principal.
+// Comando fixo "#aplicativo": o contato manda e recebe na hora o link do aplicativo do aluno.
+// Roda ANTES do Modo Humano / conversa assumida / conversa finalizada de propósito — o pedido foi
+// "sempre que mandar #aplicativo", é autoatendimento e não uma conversa que o robô atravessaria.
+// (Uma regra comum da tabela `respostas` só dispara com o robô ativo, por isso não serve pra isso.)
+const LINK_APLICATIVO_ALUNO = 'https://www.gymfitpro.com.br/aluno';
+const COMANDO_APLICATIVO_RE = /(^|\s)#aplicativo(?![\p{L}\d_])/u;
+
 async function processarMensagemRecebida(msg, canal = 'whatsapp') {
     try {
         if (!msg.from || msg.from.endsWith('@g.us') || msg.from.endsWith('@broadcast')) return;
@@ -14882,6 +14889,16 @@ async function processarMensagemRecebida(msg, canal = 'whatsapp') {
         const IDADE_MAXIMA_MSG_MS = 5 * 60 * 1000;
         if (msg.timestamp && (Date.now() - msg.timestamp * 1000) > IDADE_MAXIMA_MSG_MS) {
             console.log(`⏳ Mensagem antiga de ${numLimpo} (reenvio do WhatsApp ao reconectar) — robô não responde, só fica registrada.`);
+            return;
+        }
+
+        if (COMANDO_APLICATIVO_RE.test(texto)) {
+            const textoApp = `📱 Aqui está o link do aplicativo:\n${LINK_APLICATIVO_ALUNO}`;
+            const sentApp = await enviarRespostaCanal(canal, msg, telefoneReal, textoApp);
+            if (sentApp) {
+                await registrarMensagemEnviada(telefoneReal, textoApp, nomeContato, idSerializado(sentApp), false, 'text', null, canal);
+                console.log(`📱 #aplicativo de ${numLimpo} (${canal}) — link enviado.`);
+            }
             return;
         }
 
