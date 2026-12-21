@@ -2950,6 +2950,9 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
     }
     const textoNormalizado = texto.trim().toLowerCase();
 
+    // "#aplicativo": link do app na hora, antes de conversa assumida/finalizada e de Modo Humano (ver tratarComandoAplicativo).
+    if (await tratarComandoAplicativo({ canal: 'whatsapp_cloud', msg: { body: texto }, texto: textoNormalizado, numLimpo, telefoneReal: numLimpo, nomeContato })) return;
+
     const assumidaPorHumano = await db.get('SELECT 1 FROM conversas_humano WHERE telefone = ?', numLimpo);
     // Resposta à confirmação da avaliação física vem antes do robô e do
     // horário de atendimento (o aluno pode responder à noite) — ver
@@ -14724,7 +14727,33 @@ async function agendarFallbackHumano(msg, numLimpo, texto, telefoneReal, nomeCon
 // "sempre que mandar #aplicativo", é autoatendimento e não uma conversa que o robô atravessaria.
 // (Uma regra comum da tabela `respostas` só dispara com o robô ativo, por isso não serve pra isso.)
 const LINK_APLICATIVO_ALUNO = 'https://www.gymfitpro.com.br/aluno';
-const COMANDO_APLICATIVO_RE = /(^|\s)#aplicativo(?![\p{L}\d_])/u;
+const COMANDO_APLICATIVO_RE = /(^|\s)#+aplicativo(?![\p{L}\d_])/u; // aceita "##aplicativo" (digitação com # duplo, visto em produção)
+
+// Devolve true quando a mensagem era o comando (respondido ou com o erro já logado): quem chama NÃO segue pro Modo Humano / IA.
+// Cada canal de entrada chama isto ANTES dos seus bloqueios — a API Oficial (whatsapp_cloud) tem o próprio tratamento de mensagem
+// (processarWebhookWhatsappCloud) e não passa por processarMensagemRecebida; foi por aí que o 1º deploy deste comando não pegou.
+async function tratarComandoAplicativo({ canal, msg, texto, numLimpo, telefoneReal, nomeContato }) {
+    if (!COMANDO_APLICATIVO_RE.test(texto || '')) return false;
+    const textoApp = `📱 Aqui está o link do aplicativo:\n${LINK_APLICATIVO_ALUNO}`;
+    try {
+        let sent;
+        if (canal === 'whatsapp_cloud') {
+            // Direto pela API: enviarRespostaCanal esperaria o tempo de "digitação" e cancelaria o envio em conversa assumida/finalizada.
+            const configCloud = await obterConfigWhatsappCloudPara(telefoneReal);
+            const resultado = await enviarMensagemWhatsappCloud(telefoneReal, textoApp, configCloud);
+            sent = { id: { _serialized: resultado?.messages?.[0]?.id || null } };
+        } else {
+            sent = await enviarRespostaCanal(canal, msg, telefoneReal, textoApp);
+        }
+        if (sent) {
+            await registrarMensagemEnviada(telefoneReal, textoApp, nomeContato, idSerializado(sent), false, 'text', null, canal);
+            console.log(`📱 #aplicativo de ${numLimpo} (${canal}) — link enviado.`);
+        }
+    } catch (e) {
+        console.error(`❌ #aplicativo de ${numLimpo} (${canal}): não consegui enviar o link: ${e.message}`);
+    }
+    return true;
+}
 
 async function processarMensagemRecebida(msg, canal = 'whatsapp') {
     try {
@@ -14886,15 +14915,7 @@ async function processarMensagemRecebida(msg, canal = 'whatsapp') {
             return;
         }
 
-        if (COMANDO_APLICATIVO_RE.test(texto)) {
-            const textoApp = `📱 Aqui está o link do aplicativo:\n${LINK_APLICATIVO_ALUNO}`;
-            const sentApp = await enviarRespostaCanal(canal, msg, telefoneReal, textoApp);
-            if (sentApp) {
-                await registrarMensagemEnviada(telefoneReal, textoApp, nomeContato, idSerializado(sentApp), false, 'text', null, canal);
-                console.log(`📱 #aplicativo de ${numLimpo} (${canal}) — link enviado.`);
-            }
-            return;
-        }
+        if (await tratarComandoAplicativo({ canal, msg, texto, numLimpo, telefoneReal, nomeContato })) return;
 
         // Conversa assumida manualmente por um humano (botão "Assumir Conversa"
         // em Conversas): tem prioridade sobre horário e sobre o override global
