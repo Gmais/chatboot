@@ -249,6 +249,16 @@ async function gerarPixParcela(idParcela) {
     return gymfitRequest('POST', `/integrations/chatbot/parcelas/${encodeURIComponent(idParcela)}/pix`);
 }
 
+// Mensagem de atraso com os botões Pagar e Renegociar (enviada pelo botão "Enviar mensagem" do CRM do GymFit): o código do envio volta no payload do
+// botão. Pagar → { aluno, descricao, valor_centavos, vencimento, expira_em, copia_cola, outras_vencidas }; Renegociar → { aluno, link, ate }.
+// Recusa vira GymfitErroDefinitivo: .detalhes.motivo 'sem_atraso' (nada vencido) ou 'ja_renegociado' (com .detalhes.data); .status 410 = mensagem vencida.
+async function escolherPagarAtraso(token) {
+    return gymfitRequest('POST', `/integrations/chatbot/atraso/${encodeURIComponent(token)}/pagar`);
+}
+async function escolherRenegociarAtraso(token) {
+    return gymfitRequest('POST', `/integrations/chatbot/atraso/${encodeURIComponent(token)}/renegociar`);
+}
+
 // Link para o aluno assinar o contrato pelo celular (válido 7 dias). Cada chamada gera um link novo e cancela o anterior em aberto, então só chame na
 // hora de enviar. Devolve a URL, ou null quando o aluno não tem contrato ativo para assinar (já assinou, ou nem tem contrato).
 async function obterLinkAssinaturaContrato(matricula) {
@@ -325,6 +335,7 @@ module.exports = {
     obterContratosPorMatricula: obterContratosPorMatriculaComCache,
     obterDetalheContrato, obterOperacoesContrato,
     obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm,
+    escolherPagarAtraso, escolherRenegociarAtraso,
     gymfitRequest, GymfitNaoEncontrado, // usados por agenda.js: depois do corte, a avaliação física é lida e gravada no GymFit
     GymfitErroDefinitivo
 };

@@ -93,6 +93,7 @@ const OpenAI = require('openai');
 const Anthropic = require('@anthropic-ai/sdk').default;
 const moment = require('moment-timezone');
 // Tudo que era da Pacto agora vem do GymFit: consultas (aluno, parcelas, contratos, operações), matrícula de aluno novo e Pix de parcela.
+const { escolherPagarAtraso, escolherRenegociarAtraso } = require('./gymfit');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { graphRequest, enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
@@ -613,6 +614,7 @@ async function sincronizarTemplatesAprovados() {
         const statusPorNome = new Map(templates.map(t => [t.name, t.status]));
         await vincularTemplatesBotoesAFAprovados(statusPorNome);
         await registrarAprovacaoTemplateCobrancaMQV(statusPorNome);
+        await registrarAprovacaoTemplateAtrasoBotoes(statusPorNome);
         const pendentes = await db.all(`SELECT * FROM mensagens_personalizadas WHERE template_whatsapp IS NULL AND (media_path IS NULL OR media_path = '')`);
         let aprovados = 0;
         for (const msg of pendentes) {
@@ -721,6 +723,51 @@ async function submeterTemplateCobrancaMQV() {
             console.error(`Erro ao submeter o template "${t.nome}" da cobrança do MQV:`, e.message);
         }
     }
+}
+
+// Mensagem de atraso com os botões Pagar e Renegociar: o GymFit pede pelo botão "Enviar mensagem" da esteira "Alunos com pagamento atrasado" do CRM
+// (POST /api/gymfit/atraso). Template próprio, com o texto de "Atraso no Pagamento 1" e dois botões de resposta rápida, submetido 1x à Meta. O payload de
+// cada botão leva o código do envio, que volta no webhook (tratarBotaoAtraso): o GymFit devolve o Pix ou o link da página de renegociação.
+const NOME_TEMPLATE_ATRASO_BOTOES = 'atraso_pagamento_botoes';
+const textoAtrasoBotoes = (nome, dias, valor) => `Oi ${nome}!\nConsta uma parcela em aberto há ${dias} no valor de ${valor} reais.\nEscolha uma opção abaixo:`;
+const BOTOES_ATRASO = ['Pagar', 'Renegociar'];
+
+// Situação do template na Meta ('APPROVED', 'PENDING', 'REJECTED'...). Se ainda não existe, submete (e responde 'PENDING'). A aprovação fica guardada
+// (atraso_botoes_template_aprovado) e a sincronização de hora em hora a desfaz se a Meta tirar.
+async function statusTemplateAtrasoBotoes(config) {
+    if ((await db.get(`SELECT valor FROM configuracoes WHERE chave = 'atraso_botoes_template_aprovado'`))?.valor === '1') return 'APPROVED';
+    const t = (await listarTemplatesWhatsappCloud(config)).find(x => x.name === NOME_TEMPLATE_ATRASO_BOTOES);
+    if (!t) {
+        await criarTemplateWhatsappCloud(NOME_TEMPLATE_ATRASO_BOTOES, 'UTILITY', textoAtrasoBotoes('{{1}}', '{{2}}', '{{3}}'), ['nome', 'dias_em_atraso', 'valor_em_reais'], config, BOTOES_ATRASO);
+        await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('atraso_botoes_template_submetido', '1')`);
+        console.log(`📨 Template "${NOME_TEMPLATE_ATRASO_BOTOES}" (atraso com os botões Pagar e Renegociar) submetido pra aprovação da Meta.`);
+        return 'PENDING';
+    }
+    if (t.status === 'APPROVED') await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('atraso_botoes_template_aprovado', '1')`);
+    return t.status;
+}
+
+// Na subida: submete o template se ainda não existe, para a aprovação já ir andando antes do primeiro envio.
+async function submeterTemplateAtrasoBotoes() {
+    if (!db) return;
+    try {
+        const config = await obterConfigWhatsappCloud();
+        if (!config.accessToken || !config.wabaId) return;
+        const status = await statusTemplateAtrasoBotoes(config);
+        if (status !== 'APPROVED') console.log(`⏳ Template "${NOME_TEMPLATE_ATRASO_BOTOES}": ${status}.`);
+    } catch (e) {
+        console.error(`Erro ao conferir/submeter o template "${NOME_TEMPLATE_ATRASO_BOTOES}":`, e.message);
+    }
+}
+
+async function registrarAprovacaoTemplateAtrasoBotoes(statusPorNome) {
+    const aprovado = statusPorNome.get(NOME_TEMPLATE_ATRASO_BOTOES) === 'APPROVED';
+    const atual = (await db.get(`SELECT valor FROM configuracoes WHERE chave = 'atraso_botoes_template_aprovado'`))?.valor === '1';
+    if (aprovado === atual) return;
+    await db.run(`INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('atraso_botoes_template_aprovado', ?)`, [aprovado ? '1' : '0']);
+    console.log(aprovado
+        ? `✅ Template "${NOME_TEMPLATE_ATRASO_BOTOES}" aprovado pela Meta.`
+        : `⚠️ Template "${NOME_TEMPLATE_ATRASO_BOTOES}" deixou de estar aprovado (${statusPorNome.get(NOME_TEMPLATE_ATRASO_BOTOES) || 'não encontrado'}).`);
 }
 
 async function registrarAprovacaoTemplateCobrancaMQV(statusPorNome) {
@@ -1452,6 +1499,7 @@ async function initDB() {
     try { await db.exec(`ALTER TABLE agenda_avaliacoes_hoje ADD COLUMN mqv_ultimo_slot TEXT DEFAULT NULL`); } catch (e) { }
     try { await db.exec(`ALTER TABLE agenda_avaliacoes_hoje ADD COLUMN mqv_ultimo_envio_em DATETIME DEFAULT NULL`); } catch (e) { }
     await submeterTemplateCobrancaMQV();
+    await submeterTemplateAtrasoBotoes();
     // Feature "Fluxos" (Flow Builder visual) removida a pedido — limpeza única
     // das tabelas que sobraram de quando ela existia.
     try { await db.exec(`DROP TABLE IF EXISTS fluxos`); } catch (e) { }
@@ -2958,6 +3006,8 @@ async function processarMensagemWhatsappCloud(mensagem, valor, { phoneNumberIdDe
     // horário de atendimento (o aluno pode responder à noite) — ver
     // tratarRespostaConfirmacaoAF pra quando um atendente assumiu a conversa.
     if (await tratarRespostaConfirmacaoAF({ numLimpo, texto, botaoId, ehBotao, nomeContato, assumidaPorHumano: !!assumidaPorHumano })) return;
+    // Toque em Pagar / Renegociar da mensagem de atraso do CRM do GymFit: Pix ou link da renegociação na hora (vale também com atendente na conversa).
+    if (await tratarBotaoAtraso({ numLimpo, botaoId, nomeContato })) return;
     // Responsável de aluno menor respondendo o pedido de nome e CPF: grava no GymFit (vale também fora do horário do robô).
     if (!assumidaPorHumano && await tratarRespostaResponsavel({ numLimpo, texto, nomeContato })) return;
     // Aluno respondendo "Atualização CPF" / "Atualização Email": grava no GymFit (com atendente na conversa, grava sem responder).
@@ -3262,6 +3312,39 @@ app.post('/api/gymfit/cobranca', async (req, res) => {
         res.json({ ok: true, queued: false, mensagem: msg.nome });
     } catch (e) {
         res.status(500).json({ error: 'falha ao enviar a cobrança' });
+    }
+});
+
+// Mensagem de atraso com os botões Pagar e Renegociar, pedida pelo GymFit (CRM > "Alunos com pagamento atrasado" > "Enviar mensagem"). Vai direto pela API
+// Oficial (número principal, onde o template existe), na hora: botão de resposta só existe nela. Enquanto a Meta não aprova o template, responde 409 e
+// o GymFit mostra o motivo; nada sai pelo WhatsApp Web. O `token` volta no payload dos botões (ver tratarBotaoAtraso).
+app.post('/api/gymfit/atraso', async (req, res) => {
+    if (!autorizadoGymfit(req, res)) return;
+    const telefone = normalizarTelefoneBR(req.body?.telefone);
+    const token = String(req.body?.token || '');
+    const nome = String(req.body?.nome || '').trim().slice(0, 60);
+    const dias = String(req.body?.dias || '').trim().slice(0, 30);
+    const valor = String(req.body?.valor || '').trim().slice(0, 30);
+    if (telefone.length < 12 || telefone.length > 15) return res.status(400).json({ error: 'telefone inválido' });
+    if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return res.status(400).json({ error: 'código inválido' });
+    if (!nome || !dias || !valor) return res.status(400).json({ error: 'faltam nome, dias ou valor' });
+    try {
+        const config = await obterConfigWhatsappCloud();
+        if (!config.accessToken || !config.phoneNumberId || !config.wabaId) return res.status(503).json({ error: 'A API Oficial do WhatsApp não está configurada no Chatboot.' });
+        const status = await statusTemplateAtrasoBotoes(config);
+        if (status !== 'APPROVED') {
+            return res.status(409).json({ error: status === 'REJECTED'
+                ? `a Meta recusou o modelo "${NOME_TEMPLATE_ATRASO_BOTOES}" (mensagem com os botões Pagar e Renegociar). Fale com o suporte do sistema.`
+                : `o modelo "${NOME_TEMPLATE_ATRASO_BOTOES}" (mensagem com os botões Pagar e Renegociar) ainda está aguardando a aprovação da Meta (${status}). Tente de novo mais tarde.` });
+        }
+        const resultado = await enviarTemplateWhatsappCloud(telefone, NOME_TEMPLATE_ATRASO_BOTOES, [nome, dias, valor], config, null, BOTOES_ATRASO.map((_, i) => `atraso_${i === 0 ? 'pagar' : 'renegociar'}:${token}`));
+        const nomeContato = await resolverNomeContato(telefone);
+        await registrarMensagemEnviada(telefone, `${textoAtrasoBotoes(nome, dias, valor)}\n[ Pagar ]  [ Renegociar ]`, nomeContato, resultado?.messages?.[0]?.id || null, false, 'text', null, 'whatsapp_cloud');
+        console.log(`💸 Mensagem de atraso com botões enviada pra ${telefone} (pedido do GymFit).`);
+        res.json({ ok: true });
+    } catch (e) {
+        console.error(`❌ Mensagem de atraso com botões pra ${telefone} falhou: ${e.message}`);
+        res.status(502).json({ error: `a Meta não aceitou o envio (${e.message})` });
     }
 });
 
@@ -14106,6 +14189,45 @@ async function passarConversaParaHumano(numLimpo) {
     io.emit('conversa_assumida', { telefone: numLimpo, assumida: true });
 }
 const brl = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v);
+
+// Toque num botão da mensagem de atraso (payload "atraso_pagar:<código>" ou "atraso_renegociar:<código>", ver /api/gymfit/atraso). O GymFit decide pelo
+// código: Pagar = Pix da parcela vencida mais antiga (o aluno volta para a esteira amanhã se não pagar); Renegociar = link da página onde ele escolhe a
+// nova data, até 30 dias. Sem conseguir resolver, avisa o aluno e passa a conversa para as consultoras: nunca deixa o toque sem resposta.
+const PADRAO_BOTAO_ATRASO = /^atraso_(pagar|renegociar):([A-Za-z0-9_-]{20,80})$/;
+async function tratarBotaoAtraso({ numLimpo, botaoId, nomeContato }) {
+    const m = PADRAO_BOTAO_ATRASO.exec(botaoId || '');
+    if (!m) return false;
+    const [, opcao, token] = m;
+    try {
+        if (opcao === 'pagar') {
+            const pix = await escolherPagarAtraso(token);
+            const outras = pix.outras_vencidas > 0 ? `\n\nVocê tem mais ${pix.outras_vencidas} parcela(s) vencida(s); depois de pagar esta, é só me chamar que eu mando a próxima.` : '';
+            await responderFluxo(numLimpo, nomeContato,
+                `Pronto, ${pix.aluno}! ✅ Aqui está o Pix da sua parcela de *${brl(pix.valor_centavos / 100)}* (vencimento ${moment.tz(pix.vencimento, 'America/Sao_Paulo').format('DD/MM/YYYY')}).\n\nCopie o código da próxima mensagem e cole no app do seu banco, em *Pix > Pix Copia e Cola*.${pix.expira_em ? `\nO código vale até ${moment.tz(pix.expira_em, 'America/Sao_Paulo').format('DD/MM [às] HH:mm')}.` : ''}${outras}`);
+            await responderFluxo(numLimpo, nomeContato, pix.copia_cola);
+            console.log(`💳 Botão Pagar (atraso): Pix enviado pra ${numLimpo}.`);
+        } else {
+            const r = await escolherRenegociarAtraso(token);
+            await responderFluxo(numLimpo, nomeContato,
+                `Tudo bem, ${r.aluno}! 😊 Escolha a nova data de pagamento neste link (até ${moment.tz(r.ate, 'America/Sao_Paulo').format('DD/MM')}):\n${r.link}\n\nAs parcelas em atraso passam a vencer no dia que você escolher, com o mesmo valor.`);
+            console.log(`📅 Botão Renegociar (atraso): link enviado pra ${numLimpo}.`);
+        }
+    } catch (e) {
+        const motivo = e instanceof GymfitErroDefinitivo ? e.detalhes?.motivo : null;
+        if (motivo === 'sem_atraso') {
+            await responderFluxo(numLimpo, nomeContato, 'Conferi aqui e você não tem parcela vencida no momento. 😊 Qualquer dúvida é só chamar!');
+        } else if (motivo === 'ja_renegociado') {
+            await responderFluxo(numLimpo, nomeContato, `Você já renegociou: a nova data de pagamento é ${moment.tz(e.detalhes.data, 'America/Sao_Paulo').format('DD/MM/YYYY')}. 😊`);
+        } else {
+            console.error(`❌ Botão ${opcao} (atraso) de ${numLimpo} falhou: ${e.message}`);
+            await responderFluxo(numLimpo, nomeContato, e instanceof GymfitErroDefinitivo && e.status === 410
+                ? 'Essa mensagem é antiga e o botão já venceu. Vou chamar uma consultora para te ajudar. 🙏'
+                : 'Não consegui resolver isso agora. Vou chamar uma consultora para te ajudar. 🙏');
+            await passarConversaParaHumano(numLimpo);
+        }
+    }
+    return true;
+}
 
 async function tratarFluxoPagamentoPix({ numLimpo, texto, nomeContato }) {
     try {

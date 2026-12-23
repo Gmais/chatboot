@@ -152,6 +152,7 @@ const EXEMPLOS_POR_VARIAVEL = {
     parcelas: '2', valor: 'R$ 150,00', dias_atrasados: '5',
     horario: '14:00', professor: 'João', dia: 'hoje', saudacao: 'Bom dia',
     link_contrato: 'https://gymfit-web-seven.vercel.app/assinar/AbCdEfGh1234', dias_vencido: '15',
+    dias_em_atraso: '5 dias', valor_em_reais: '150,00', // mensagem de atraso com os botões Pagar e Renegociar
 };
 // `botoes` (opcional): textos dos botões de resposta rápida (QUICK_REPLY),
 // até 25 caracteres cada, sem emoji.
