@@ -8424,6 +8424,14 @@ app.get('/api/broadcast/historico', async (req, res) => {
 // aqui e começa sozinho assim que o disparo atual terminar.
 let filaDisparos = [];
 
+// Disparos (manual, agendado, botões do GymFit) só enviam de 08:00 às 21:59, horário de Brasília.
+const DISPARO_JANELA_INICIO_H = 8;
+const DISPARO_JANELA_FIM_H = 22;
+function dentroDaJanelaDisparo() {
+    const h = moment.tz('America/Sao_Paulo').hours();
+    return h >= DISPARO_JANELA_INICIO_H && h < DISPARO_JANELA_FIM_H;
+}
+
 function iniciarBroadcast(job) {
     const { listaNumeros, mensagem, mediaFile, delay_ms, delay_modo, delay_velocidade, descricao, templateWhatsapp, templateMediaPath, mensagemId } = job;
 
@@ -8456,6 +8464,18 @@ function iniciarBroadcast(job) {
             // pra "Parar" funcionar mesmo com o disparo pausado no momento.
             while (broadcastPaused && broadcastRunning) await delay(1000);
             if (!broadcastRunning) break;
+
+            // Janela de envio (pedido do usuário, 23/12/26, depois de um disparo que varou a madrugada):
+            // fora de 08:00–22:00 (Brasília) o disparo espera, sem perder a lista, e segue sozinho às 08:00.
+            if (!dentroDaJanelaDisparo()) {
+                console.log(`🌙 Disparo "${descricao || ''}": fora da janela ${DISPARO_JANELA_INICIO_H}h–${DISPARO_JANELA_FIM_H}h, aguardando até ${DISPARO_JANELA_INICIO_H}h.`);
+                broadcastProgress.aguardandoHorario = true;
+                io.emit('broadcast_progress', broadcastProgress);
+                while (!dentroDaJanelaDisparo() && broadcastRunning) await delay(30 * 1000);
+                broadcastProgress.aguardandoHorario = false;
+                io.emit('broadcast_progress', broadcastProgress);
+                if (!broadcastRunning) break;
+            }
 
             const entryEnvio = await proximoClienteDoPool(job.numerosPermitidosIds);
             if (!entryEnvio) {
