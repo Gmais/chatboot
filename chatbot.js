@@ -96,7 +96,7 @@ const moment = require('moment-timezone');
 const { escolherPagarAtraso, escolherRenegociarAtraso } = require('./gymfit');
 const { obterExAlunosParaReativar, registrarReativacaoAluno, registrarRenovacaoAluno, atualizarResponsavelAluno, atualizarCpfAluno, atualizarEmailAluno, obterAlunosContratoSemAssinar, obterLinkAssinaturaContrato, buscarAlunoPorMatricula, obterParcelasEmAberto, obterSituacaoFinanceira, obterContratosPorMatricula, obterDetalheContrato, obterOperacoesContrato, obterOrcamentoMatricula, obterPlanosVigentes, matricularAlunoNovo, gerarPixParcela, obterAlertasCrm, GymfitErroDefinitivo } = require('./gymfit');
 const { graphRequest, enviarMensagemInstagram, obterNomeUsuarioInstagram, verificarAssinaturaWebhook, reagirMensagemInstagram, obterPerfilInstagram } = require('./instagram');
-const { diagnosticarStories } = require('./instagramStories');
+const { lerStories } = require('./instagramStories');
 const { enviarMensagemWhatsappCloud, enviarTemplateWhatsappCloud, enviarBotoesWhatsappCloud, enviarArquivoWhatsappCloud, criarTemplateWhatsappCloud, listarTemplatesWhatsappCloud, custoTemplatesWhatsappCloud, custoTotalWabaWhatsappCloud, moedaWabaWhatsappCloud, ativarEstatisticasTemplatesWhatsappCloud, copiarTemplateParaWabaWhatsappCloud, trocarCodigoPorAccessTokenWhatsappCloud, inscreverWebhookWabaWhatsappCloud, consultarStatusNumeroWhatsappCloud, listarNumerosWabaWhatsappCloud, baixarMidiaWhatsappCloud } = require('./whatsappCloudApi');
 const { avaliacaoNoGymfit, mqvNoGymfit, consultarAlunoNaAgenda, agendaLogin, buscarAgendaDoDia, atualizarStatusAgendamento, buscarMQVsRecentes, buscarAgendamentosPorIds, enviarBioimpedanciaParaAgenda, temAvaliacaoHojeNaAgenda } = require('./agenda');
 
@@ -3991,19 +3991,20 @@ app.get('/api/instagram/conexao-direta', async (req, res) => {
     }
 });
 
-// Diagnóstico (só leitura): a Meta deixa ler os stories da conta? É para o módulo Instagram da TV Planeta Corpo (GymFit). Devolve contagens
-// e características dos arquivos, nunca token ou endereço. O painel não tem login: no máximo uma leitura por minuto, a mesma para todos.
-let storiesDiagnostico = null;
-async function lerDiagnosticoStories() {
-    const [direta, pagina] = await Promise.all([obterConfigInstagramLogin(), obterConfigInstagram()]);
-    return diagnosticarStories({ direta, pagina: { token: pagina.pageAccessToken } });
-}
-app.get('/api/instagram/stories/diagnostico', async (req, res) => {
-    if (!storiesDiagnostico || Date.now() - storiesDiagnostico.em >= 60000) storiesDiagnostico = { em: Date.now(), dados: lerDiagnosticoStories() };
+// Stories no ar agora na conta da academia, para o módulo Instagram da TV Planeta Corpo (GymFit). Só leitura, com a chave do GymFit.
+// Uma leitura por minuto, a mesma para todos; a que falhou não fica guardada.
+let storiesGuardados = null;
+app.get('/api/gymfit/stories', async (req, res) => {
+    if (!autorizadoGymfit(req, res)) return;
+    if (!storiesGuardados || Date.now() - storiesGuardados.em >= 60000) {
+        const novo = { em: Date.now(), dados: obterConfigInstagramLogin().then((conexao) => lerStories(conexao)) };
+        novo.dados.catch(() => { if (storiesGuardados === novo) storiesGuardados = null; });
+        storiesGuardados = novo;
+    }
     try {
-        res.json(await storiesDiagnostico.dados);
+        res.json(await storiesGuardados.dados);
     } catch (e) {
-        res.status(400).json({ error: e.message });
+        res.status(e.semConexao ? 503 : 502).json({ error: e.message });
     }
 });
 
