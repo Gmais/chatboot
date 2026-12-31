@@ -3213,12 +3213,13 @@ function autorizadoGymfit(req, res) {
 // Critério (mais rígido, para não trazer quem só conversa sobre contrato, catraca, ticket etc.): a mensagem recebida precisa ter a PALAVRA INTEIRA
 // valor(es), preço(s), plano(s), mensalidade(s) ou "quanto custa/fica/sai", NÃO pode tratar de assunto de quem já é aluno (contrato, catraca, ticket, boleto,
 // cancelamento, transferência, pagamento, renovação...) e não pode ser um textão (mais de 400 caracteres). O número só entra se tiver ao menos uma mensagem assim.
-const LEAD_INTENCAO_PRECO = /(quantos+(custa|fica|sai|cobram|cobra)|valor(es)?|preco(s)?|mensalidade(s)?|plano(s)?)/;
-const LEAD_ASSUNTO_DE_ALUNO = /(contrato(s)?|ticket(s)?|catraca|cancelw*|transferw*|boleto(s)?|fatura(s)?|parcela(s)?|pagamento(s)?|cobranca(s)?|renovw*|reembolso|estorno|notas+fiscal|segundas+via|trancar|trancamento|acesso)/;
+const LEAD_INTENCAO_PRECO = /\b(quanto\s+(custa|fica|sai|cobram|cobra)|valor(es)?|preco(s)?|mensalidade(s)?|plano(s)?)\b/;
+const LEAD_ASSUNTO_DE_ALUNO = /\b(contrato(s)?|ticket(s)?|catraca|cancel\w*|transfer\w*|boleto(s)?|fatura(s)?|parcela(s)?|pagamento(s)?|cobranca(s)?|renov\w*|reembolso|estorno|nota\s+fiscal|segunda\s+via|trancar|trancamento|acesso)\b/;
 function mensagemEhPerguntaDeValores(texto) {
     const t = String(texto || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
     return t.length <= 400 && LEAD_INTENCAO_PRECO.test(t) && !LEAD_ASSUNTO_DE_ALUNO.test(t);
 }
+let leadsTotalNoLog = null; // total do último registro (só números: nunca nome nem telefone no log)
 app.get('/api/gymfit/leads', async (req, res) => {
     if (!autorizadoGymfit(req, res)) return;
     try {
@@ -3239,6 +3240,11 @@ app.get('/api/gymfit/leads', async (req, res) => {
             }
         }
         const rows = [...porTelefone.values()];
+        // Total zerado com muitas mensagens no filtro = regra quebrada (foi assim de 06/11 a 30/12/2026, sem ninguém ver): registra quando o total muda.
+        if (rows.length !== leadsTotalNoLog) {
+            leadsTotalNoLog = rows.length;
+            console.log(`[LEADS] ${rows.length} número(s) perguntaram valores, em ${msgs.length} mensagem(ns) com essas palavras`);
+        }
         res.json({ total: rows.length, perguntas: rows });
     } catch (e) {
         res.status(500).json({ error: 'falha ao consultar conversas' });
